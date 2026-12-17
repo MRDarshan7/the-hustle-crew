@@ -696,3 +696,147 @@ def test_manual_add_co_heir_and_upload_file_stream_security(
         assert blocked.status_code == 403
 
     get_settings.cache_clear()
+
+
+def test_case_status_pipeline_cache_and_upload_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from backend.app.agents.cure_planner import CurePlanningOutput, DraftedArtifactItem
+    from backend.app.agents.discrepancy_auditor import AuditSynthesisOutput
+    from backend.app.agents.lineage_graph import ExtractedHeirCandidate, LineageSynthesisOutput
+    from backend.app.agents.orchestrator import PIPELINE_VERSION, PipelineOrchestrator
+    from backend.app.agents.silo_extractor import DocumentExtractionBundle
+    from backend.app.schemas import FamilyDocumentSummary, RegisterComparisonRow, SiloType
+
+    db_file = tmp_path / "pipeline_cache_test.db"
+    uploads_dir = tmp_path / "uploads"
+    monkeypatch.setenv("DATABASE_PATH", str(db_file))
+    monkeypatch.setenv("UPLOADS_DIR", str(uploads_dir))
+    monkeypatch.setenv("GEMINI_API_KEYS", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("GROQ_API_KEYS", "")
+    get_settings.cache_clear()
+
+    tiny_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+    app = create_app()
+    with TestClient(app) as client:
+        # 1. Upload arbitrary PNG with zero ground_truth.json
+        up1 = client.post(
+            "/api/cases/upload",
+            data={"case_name": "Arbitrary Upload A"},
+            files=[("files", ("custom_scan.png", tiny_png, "image/png"))],
+        )
+        assert up1.status_code == 201
+        cid1 = up1.json()["case_id"]
+
+        # Initial /status must be IDLE with empty stage_progress
+        st_init = client.get(f"/api/cases/{cid1}/status")
+        assert st_init.status_code == 200
+        assert st_init.json()["current_stage"] == "IDLE"
+
+        # 2. Run orchestrator using stubbed router responses (no ground_truth involved)
+        class _FakeRouter:
+            last_key_slot = "gemini:key#1"
+            stage_trace = {"agent1": {"provider": "gemini", "key_slot": "gemini:key#1"}}
+
+            async def generate_multimodal_structured(self, *, file_path, prompt, model_cls, **kwargs):
+                del file_path, prompt, model_cls, kwargs
+                return DocumentExtractionBundle(
+                    extraction=GeminiLandDocumentExtraction(
+                        source_file="document_01.png",
+                        document_type=DocumentType.PATTA_CHITTA,
+                        language_detected=["ta", "en"],
+                        extracted_fields=ExtractedFields(
+                            patta_number="999",
+                            survey_numbers=["12/1"],
+                            extent=ExtractedExtent(acres=1.0),
+                            parties=[ExtractedParty(role="Pattadar", name="A. Kumar")],
+                        ),
+                        anomalies_observed=[],
+                    ),
+                    family_summary=FamilyDocumentSummary(
+                        document_purpose_en="Patta extract",
+                        document_purpose_ta="பட்டா நகல்",
+                        plain_summary_en="Recorded in A. Kumar's name.",
+                        plain_summary_ta="ஏ. குமார் பெயரில் உள்ளது.",
+                        key_terms_explained=[],
+                    ),
+                )
+
+            async def generate_text_structured(self, *, model_cls, **kwargs):
+                del kwargs
+                if model_cls is LineageSynthesisOutput:
+                    return LineageSynthesisOutput(
+                        heirs=[
+                            ExtractedHeirCandidate(
+                                name="A. Kumar",
+                                relationship="Self",
+                                status=HeirStatus.SOLE_OWNER,
+                                consent_obtained=True,
+                            )
+                        ],
+                        patta_mutated=True,
+                    )
+                if model_cls is AuditSynthesisOutput:
+                    return AuditSynthesisOutput(
+                        register_rows=[
+                            RegisterComparisonRow(
+                                source_alias="document_01.png",
+                                display_label="Document 01",
+                                silo=SiloType.TALUK_OFFICE,
+                                document_type="PATTA_CHITTA",
+                                owner_name="A. Kumar",
+                                survey_number="12/1",
+                                extent_acres=1.0,
+                                is_consistent=True,
+                            )
+                        ],
+                        discrepancies=[],
+                    )
+                if model_cls is CurePlanningOutput:
+                    return CurePlanningOutput(
+                        cure_actions=[],
+                        co_heir_brief_en="Aligned.",
+                        co_heir_brief_ta="சரியாக உள்ளது.",
+                        artifacts=[
+                            DraftedArtifactItem(
+                                artifact_type="tahsildar_mutation_petition",
+                                title="Petition",
+                                content_markdown="# Petition",
+                            )
+                        ],
+                    )
+                raise AssertionError(f"Unexpected model {model_cls}")
+
+        orch = PipelineOrchestrator(settings=get_settings(), router=_FakeRouter())  # type: ignore[arg-type]
+        asyncio.run(orch.run_case(cid1, use_cache=True))
+
+        st_done = client.get(f"/api/cases/{cid1}/status").json()
+        assert st_done["current_stage"] == "DONE"
+        assert len(st_done["stage_progress"]) == 5
+        assert st_done["stage_progress"][-1]["stage"] == "AGENT_5_SCORE"
+        assert st_done["stage_progress"][-1]["elapsed_ms"] >= 1
+
+        # 3. Upload identical bytes into a second case and verify /run?use_cache=true hits pipeline_cache even with empty API keys!
+        up2 = client.post(
+            "/api/cases/upload",
+            data={"case_name": "Arbitrary Upload B"},
+            files=[("files", ("another_name.png", tiny_png, "image/png"))],
+        )
+        assert up2.status_code == 201
+        cid2 = up2.json()["case_id"]
+
+        cached_run = client.post(f"/api/cases/{cid2}/run?use_cache=true")
+        assert cached_run.status_code == 200
+        body2 = cached_run.json()
+        assert body2["current_stage"] == "DONE"
+        assert body2["stage_progress"][0]["status"] == "CACHED"
+        assert body2["stage_progress"][-1]["status"] == "DONE"
+        assert body2["latest_readiness"]["title_readiness_score"] == 96
+
+        # 4. Bypassing cache (?use_cache=false) when keys are empty must return 503
+        bypass_run = client.post(f"/api/cases/{cid2}/run?use_cache=false")
+        assert bypass_run.status_code == 503
+
+    get_settings.cache_clear()

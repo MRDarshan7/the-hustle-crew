@@ -35,13 +35,20 @@ def compute_file_sha256(file_path: Path) -> str:
     return digest.hexdigest()
 
 
+def compute_doc_set_sha256(file_hashes: List[str]) -> str:
+    """Compute a content-addressed SHA-256 over the sorted document hashes."""
+    joined = "|".join(sorted(file_hashes))
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()
+
+
 @contextmanager
 def get_connection(db_path: Path) -> Iterator[sqlite3.Connection]:
-    """Yield a configured SQLite connection with foreign keys enabled."""
+    """Yield a configured SQLite connection with foreign keys and WAL mode enabled."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA journal_mode = WAL;")
     try:
         yield conn
         conn.commit()
@@ -183,8 +190,26 @@ def init_db(db_path: Path) -> None:
 
             CREATE INDEX IF NOT EXISTS idx_case_artifacts_lookup
                 ON case_artifacts(case_id, artifact_type, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS pipeline_cache (
+                doc_set_sha256 TEXT NOT NULL,
+                pipeline_version TEXT NOT NULL,
+                extractions_json TEXT NOT NULL,
+                audit_payload_json TEXT NOT NULL,
+                register_matrix_json TEXT,
+                co_heirs_json TEXT NOT NULL,
+                artifacts_json TEXT NOT NULL,
+                language_detected_json TEXT,
+                provider_trace_json TEXT,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (doc_set_sha256, pipeline_version)
+            );
             """
         )
+        _ensure_column(conn, "cases", "current_stage", "TEXT NOT NULL DEFAULT 'IDLE'")
+        _ensure_column(conn, "cases", "stage_progress_json", "TEXT")
+        _ensure_column(conn, "cases", "run_mode", "TEXT")
+        _ensure_column(conn, "cases", "error_message", "TEXT")
         _ensure_column(
             conn,
             "extraction_cache",
@@ -336,6 +361,78 @@ def delete_case(db_path: Path, case_id: str) -> bool:
         return cur.rowcount > 0
 
 
+def update_case_stage(
+    db_path: Path,
+    case_id: str,
+    *,
+    current_stage: str,
+    stage_progress: List[Dict[str, Any]],
+    run_mode: Optional[str] = None,
+    error_message: Optional[str] = None,
+    status: Optional[str] = None,
+) -> None:
+    now = utc_now_iso()
+    with get_connection(db_path) as conn:
+        if status is not None:
+            conn.execute(
+                """
+                UPDATE cases
+                SET current_stage = ?, stage_progress_json = ?, run_mode = COALESCE(?, run_mode),
+                    error_message = ?, status = ?, updated_at = ?
+                WHERE case_id = ?
+                """,
+                (
+                    current_stage,
+                    _json_dumps(stage_progress),
+                    run_mode,
+                    error_message,
+                    status,
+                    now,
+                    case_id,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE cases
+                SET current_stage = ?, stage_progress_json = ?, run_mode = COALESCE(?, run_mode),
+                    error_message = ?, updated_at = ?
+                WHERE case_id = ?
+                """,
+                (
+                    current_stage,
+                    _json_dumps(stage_progress),
+                    run_mode,
+                    error_message,
+                    now,
+                    case_id,
+                ),
+            )
+
+
+def get_case_status_snapshot(db_path: Path, case_id: str) -> Optional[Dict[str, Any]]:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT case_id, status, current_stage, stage_progress_json, run_mode, error_message, updated_at
+            FROM cases
+            WHERE case_id = ?
+            """,
+            (case_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    return {
+        "case_id": row["case_id"],
+        "status": row["status"],
+        "current_stage": row["current_stage"] or "IDLE",
+        "stage_progress": _json_loads(row["stage_progress_json"]) or [],
+        "run_mode": row["run_mode"],
+        "error_message": row["error_message"],
+        "updated_at": row["updated_at"],
+    }
+
+
 def _row_to_case_dict(row: sqlite3.Row) -> Dict[str, Any]:
     keys = row.keys()
     return {
@@ -344,6 +441,13 @@ def _row_to_case_dict(row: sqlite3.Row) -> Dict[str, Any]:
         "case_name": row["case_name"],
         "case_type": row["case_type"],
         "status": row["status"],
+        "current_stage": (row["current_stage"] if "current_stage" in keys else None) or "IDLE",
+        "stage_progress": (
+            _json_loads(row["stage_progress_json"]) if "stage_progress_json" in keys else None
+        )
+        or [],
+        "run_mode": row["run_mode"] if "run_mode" in keys else None,
+        "error_message": row["error_message"] if "error_message" in keys else None,
         "jurisdiction": _json_loads(row["jurisdiction_json"]),
         "financial_context": _json_loads(row["financial_context_json"]),
         "canonical_property": _json_loads(row["canonical_property_json"]),
@@ -949,3 +1053,85 @@ def replace_co_heirs_preserving_discussions(
             )
         )
     return saved
+
+
+# ---------------------------------------------------------------------------
+# Full Document-Set Pipeline Cache CRUD
+# ---------------------------------------------------------------------------
+
+
+def get_pipeline_cache(
+    db_path: Path,
+    doc_set_sha256: str,
+    pipeline_version: str = "v2_ps1_full",
+) -> Optional[Dict[str, Any]]:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM pipeline_cache
+            WHERE doc_set_sha256 = ? AND pipeline_version = ?
+            """,
+            (doc_set_sha256, pipeline_version),
+        ).fetchone()
+    if row is None:
+        return None
+    return {
+        "doc_set_sha256": row["doc_set_sha256"],
+        "pipeline_version": row["pipeline_version"],
+        "extractions": _json_loads(row["extractions_json"]) or [],
+        "audit_payload": _json_loads(row["audit_payload_json"]),
+        "register_matrix": _json_loads(row["register_matrix_json"]),
+        "co_heirs": _json_loads(row["co_heirs_json"]) or [],
+        "artifacts": _json_loads(row["artifacts_json"]) or [],
+        "language_detected": _json_loads(row["language_detected_json"]) or [],
+        "provider_trace": _json_loads(row["provider_trace_json"]) or {},
+        "created_at": row["created_at"],
+    }
+
+
+def upsert_pipeline_cache(
+    db_path: Path,
+    *,
+    doc_set_sha256: str,
+    pipeline_version: str,
+    extractions: List[Dict[str, Any]],
+    audit_payload: Dict[str, Any],
+    register_matrix: Optional[Dict[str, Any]],
+    co_heirs: List[Dict[str, Any]],
+    artifacts: List[Dict[str, Any]],
+    language_detected: List[str],
+    provider_trace: Dict[str, Any],
+) -> None:
+    now = utc_now_iso()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO pipeline_cache (
+                doc_set_sha256, pipeline_version, extractions_json,
+                audit_payload_json, register_matrix_json, co_heirs_json,
+                artifacts_json, language_detected_json, provider_trace_json, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(doc_set_sha256, pipeline_version) DO UPDATE SET
+                extractions_json = excluded.extractions_json,
+                audit_payload_json = excluded.audit_payload_json,
+                register_matrix_json = excluded.register_matrix_json,
+                co_heirs_json = excluded.co_heirs_json,
+                artifacts_json = excluded.artifacts_json,
+                language_detected_json = excluded.language_detected_json,
+                provider_trace_json = excluded.provider_trace_json,
+                created_at = excluded.created_at
+            """,
+            (
+                doc_set_sha256,
+                pipeline_version,
+                _json_dumps(extractions),
+                _json_dumps(audit_payload),
+                _json_dumps(register_matrix),
+                _json_dumps(co_heirs),
+                _json_dumps(artifacts),
+                _json_dumps(language_detected),
+                _json_dumps(provider_trace),
+                now,
+            ),
+        )

@@ -1,9 +1,10 @@
 """Neutral document aliasing and display-label masking utilities.
 
-Ensures Phase 2 LLM prompts and UI listings do not leak revealing terms
+Ensures LLM prompts and UI listings do not leak revealing terms
 from source filenames or bundle directory names.
 """
 
+import re
 from typing import Optional
 
 
@@ -29,13 +30,6 @@ _DOC_TYPE_NEUTRAL_LABELS = {
     "LAWYER_NOTICE_AND_CIVIL_SUIT": "Legal Notice & Court Filing",
 }
 
-_BUNDLE_NEUTRAL_NAMES = {
-    "bundle_a_unpartitioned_estate": "Case Record Set A",
-    "bundle_b_boundary_drift": "Case Record Set B",
-    "bundle_c_clean_control": "Case Record Set C",
-    "bundle_d_heavily_entangled_estate": "Case Record Set D",
-}
-
 
 def build_neutral_doc_alias(index: int, file_ext: str) -> str:
     """Return a neutral sequential filename such as `document_01.pdf`."""
@@ -48,9 +42,10 @@ def build_neutral_doc_alias(index: int, file_ext: str) -> str:
 
 
 def neutral_bundle_label(bundle_id: str) -> str:
-    """Return a neutral case-set label without leaking diagnostic terms."""
-    if bundle_id in _BUNDLE_NEUTRAL_NAMES:
-        return _BUNDLE_NEUTRAL_NAMES[bundle_id]
+    """Derive a neutral case-set label without exposing folder descriptors."""
+    match = re.match(r"^bundle_([a-z0-9]+)(?:_|$)", bundle_id.strip().lower())
+    if match:
+        return f"Case Record Set {match.group(1).upper()}"
     return "Uploaded Land Record Set"
 
 

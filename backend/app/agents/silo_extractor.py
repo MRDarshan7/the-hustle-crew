@@ -61,11 +61,12 @@ Rules:
    (If a single PDF bundles a death record + moneylender notice, or lawyer notice + civil suit summons, capture ALL facts from both pages in `extracted_fields`, `parties`, `handwritten_margin_notes`, and `anomalies_observed`.)
 4. Record `language_detected` as ISO codes observed in the file (e.g. ["ta", "en"] or ["ta"]).
 5. Capture exact spelling of names as written (do not silently auto-correct transliteration variants like Subramanian vs Subramaniyan or Velayutham vs Velayudam).
-6. Extract EVERY family member, co-heir, absent daughter/son, or grandchild of a predeceased heir mentioned anywhere in printed text, Tamil script, margin notes, Koorchit, or suit/notice recitals into `extracted_fields.parties` with their exact `role` and `status_note` (e.g. city/overseas location, deceased, or omitted from deed/notice).
-7. Do NOT report normal historical mother-deed recitals (e.g., "prior Sale Deed 1120/2003" or "Settlement Deed 214/1968") or 2025/2026 document dates as `anomalies_observed`. Only flag actual legal/physical/encumbrance defects or handwritten/Tamil warnings visible on the page.
-8. For `survey_numbers`, `old_survey_numbers`, and `resurvey_numbers`, record every survey number visible and clearly separate old vs resurvey if indicated.
-9. For `encumbrance_entries`, record mortgages, GPAs, private sale agreements/memos, and whether a Discharge/Cancellation receipt is recorded.
-10. In `family_summary`, write warm, clear, jargon-free explanations in BOTH English and Tamil (`plain_summary_en`, `plain_summary_ta`) so elderly owners and overseas heirs understand what this paper says and why it matters. Explain key Tamil/revenue terms (e.g., Patta, Chitta, Adangal, Koorchit, Kist, Poramboke, FMB, EC) in `key_terms_explained`."""
+6. For `patta_number`, set strictly to `null` UNLESS an explicit `"Patta"` / `"பட்டா"` label with that number appears in this document. If a Sale Deed mentions a prior vendor's Patta reference (e.g., `"Patta No. 412 (விற்பனையாளர் பட்டா)"`), you may record that number and note in `handwritten_margin_notes` that it is the vendor's historical Patta reference.
+7. Extract EVERY family member, co-heir, absent daughter/son, or grandchild of a predeceased heir mentioned anywhere in printed text, Tamil script, margin notes, Koorchit, or suit/notice recitals into `extracted_fields.parties` with their exact `role` and `status_note` (e.g. city/overseas location, deceased, or omitted from deed/notice).
+8. Do NOT report normal historical mother-deed recitals (e.g., "prior Sale Deed 1120/2003" or "Settlement Deed 214/1968") or 2025/2026 document dates as `anomalies_observed`. Only flag actual legal/physical/encumbrance defects or handwritten/Tamil warnings visible on the page.
+9. For `survey_numbers`, `old_survey_numbers`, and `resurvey_numbers`, record every survey number visible and clearly separate old vs resurvey if indicated.
+10. For `encumbrance_entries`, record mortgages, GPAs, private sale agreements/memos, and whether a Discharge/Cancellation receipt is recorded.
+11. In `family_summary`, write warm, clear, jargon-free explanations in BOTH English and Tamil (`plain_summary_en`, `plain_summary_ta`) so elderly owners and overseas heirs understand what this paper says and why it matters. Explain key Tamil/revenue terms (e.g., Patta, Chitta, Adangal, Koorchit, Kist, Poramboke, FMB, EC) in `key_terms_explained`."""
 
 
 class SiloDocumentExtractor:

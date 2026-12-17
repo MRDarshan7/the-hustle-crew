@@ -3,9 +3,11 @@
 import asyncio
 import json
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.app import db
 from backend.app.agents.interfaces import (
@@ -17,7 +19,8 @@ from backend.app.config import PROJECT_ROOT, get_settings
 from backend.app.main import create_app
 from backend.app.privacy import build_neutral_doc_alias, neutral_display_label
 from backend.app.schemas import (
-    BundleGroundTruthValidation,
+    BundleDocType,
+    CanonicalProperty,
     CaseType,
     CollateralStatus,
     DiscrepancyCategory,
@@ -26,13 +29,65 @@ from backend.app.schemas import (
     FamilyDocumentSummary,
     GeminiLandDocumentExtraction,
     HeirStatus,
+    Jurisdiction,
     PillarReadiness,
     ReadinessFlag,
     ReadinessOverallStatus,
     ResolutionTrack,
+    SiloType,
     TitleReadinessAssessment,
     DisputeDelayRisk,
 )
+
+
+class _GTDocumentEntry(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    filename: str
+    doc_type: BundleDocType
+    holder_silo: Optional[SiloType] = None
+    issue_date: str
+    key_claims: Dict[str, Any] = Field(default_factory=dict)
+
+
+class _GTHeirEntry(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: str
+    relationship: str
+    status: HeirStatus
+    consent_obtained: bool
+    notes: Optional[str] = None
+
+
+class _GTDiscrepancyEntry(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    discrepancy_id: str
+    category: DiscrepancyCategory
+    severity: DiscrepancySeverity
+    resolution_track: Optional[ResolutionTrack] = None
+    summary: str
+    conflicting_sources: List[str] = Field(default_factory=list)
+    remediation_action: str
+
+
+class _GTExpectedOutcome(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    discrepancy_count: int = Field(..., ge=0)
+    collateral_status: CollateralStatus
+    bankability_score: int = Field(..., ge=0, le=100)
+
+
+class BundleGroundTruthValidation(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    bundle_id: str
+    case_name: str
+    case_type: CaseType
+    language_detected: List[str] = Field(default_factory=list)
+    jurisdiction: Jurisdiction
+    canonical_property: CanonicalProperty
+    legal_heirs: List[_GTHeirEntry] = Field(default_factory=list)
+    documents: List[_GTDocumentEntry] = Field(default_factory=list)
+    discrepancies: List[_GTDiscrepancyEntry] = Field(default_factory=list)
+    expected_outcome: _GTExpectedOutcome
 
 REVEALING_TERMS = [
     "unregistered",
@@ -199,7 +254,7 @@ def test_case_co_heir_patch_readiness_cures_run_and_removed_legacy_route(
     case_data = create_resp.json()
     case_id = case_data["case_id"]
     assert len(case_data["documents"]) == 8
-    assert len(case_data["co_heirs"]) == 5
+    assert case_data["co_heirs"] == []
 
     # Run endpoint returns 503 when no API keys are configured; removed legacy bridge route returns 404
     assert client.post(f"/api/cases/{case_id}/run").status_code == 503
@@ -207,8 +262,19 @@ def test_case_co_heir_patch_readiness_cures_run_and_removed_legacy_route(
     assert client.get(removed_bridge_path).status_code == 404
     assert client.get(f"/api/cases/{case_id}/readiness").status_code == 404
 
-    # PATCH co-heir discussion status
-    target_heir = next(h for h in case_data["co_heirs"] if h["name"] == "V. Senthil")
+    # Create a co-heir via POST and PATCH discussion status
+    created_heir = client.post(
+        f"/api/cases/{case_id}/co-heirs",
+        json={
+            "name": "V. Senthil",
+            "relationship": "Son",
+            "status": "LIVING_ABSENT_OVERSEAS",
+            "estimated_share_label": "1/5 undivided share",
+            "preferred_language": "ta",
+        },
+    )
+    assert created_heir.status_code == 201
+    target_heir = created_heir.json()["heir"]
     patch_resp = client.patch(
         f"/api/cases/{case_id}/co-heirs/{target_heir['heir_id']}",
         json={

@@ -36,7 +36,7 @@ Always use `py` and `py -m pip`:
 # 1. Install backend dependencies
 py -m pip install -r backend/requirements.txt
 
-# 2. (Optional) Copy environment template
+# 2. (Optional) Copy environment template (config.py loads root .env automatically, falling back to backend/.env)
 Copy-Item backend\.env.example backend\.env
 
 # 3. Run the FastAPI server from repository root

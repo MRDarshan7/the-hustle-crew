@@ -34,7 +34,7 @@ class DocumentType(str, Enum):
 
 
 class BundleDocType(str, Enum):
-    """Bundle/file doc_type enum aligned with all 4 ground_truth.json files."""
+    """Bundle document type enum aligned with Tamil Nadu land record bundles."""
 
     SALE_DEED = "SALE_DEED"
     PATTA_CHITTA = "PATTA_CHITTA"
@@ -492,6 +492,24 @@ class CaseDocumentRecord(BaseModel):
     created_at: str
 
 
+class StageProgressItem(BaseModel):
+    stage: str
+    status: str
+    elapsed_ms: Optional[int] = None
+    provider_slot: Optional[str] = None
+    detail: Optional[str] = None
+
+
+class CaseStatusResponse(BaseModel):
+    case_id: str
+    status: CaseStatus
+    current_stage: str = "IDLE"
+    stage_progress: List[StageProgressItem] = Field(default_factory=list)
+    run_mode: Optional[str] = None
+    error_message: Optional[str] = None
+    updated_at: str
+
+
 class AuditResultPayload(BaseModel):
     audit_id: str
     case_id: str
@@ -504,6 +522,7 @@ class AuditResultPayload(BaseModel):
     discrepancies: List[DiscrepancyItem] = Field(default_factory=list)
     cure_actions: List[CureAction] = Field(default_factory=list)
     provider_trace: Dict[str, Any] = Field(default_factory=dict)
+    timings_ms: Dict[str, int] = Field(default_factory=dict)
     created_at: str
 
 
@@ -535,6 +554,10 @@ class CaseDetail(BaseModel):
     case_name: str
     case_type: Optional[CaseType] = None
     status: CaseStatus
+    current_stage: str = "IDLE"
+    stage_progress: List[StageProgressItem] = Field(default_factory=list)
+    run_mode: Optional[str] = None
+    error_message: Optional[str] = None
     jurisdiction: Optional[Jurisdiction] = None
     financial_context: Optional[CaseFinancialContext] = None
     canonical_property: Optional[CanonicalProperty] = None
@@ -562,75 +585,3 @@ class BundleSummary(BaseModel):
     jurisdiction: Optional[Jurisdiction] = None
     document_count: int = 0
     documents: List[BundleDocumentSummary] = Field(default_factory=list)
-
-
-# ---------------------------------------------------------------------------
-# Ground-Truth Contract Validation Models (for test suite verification)
-# ---------------------------------------------------------------------------
-
-
-class GroundTruthDocumentEntry(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    filename: str
-    doc_type: BundleDocType
-    holder_silo: Optional[SiloType] = None
-    issue_date: str
-    key_claims: Dict[str, Any] = Field(default_factory=dict)
-
-
-class GroundTruthHeirEntry(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    name: str
-    relationship: str
-    status: HeirStatus
-    consent_obtained: bool
-    notes: Optional[str] = None
-
-
-class GroundTruthDiscrepancyEntry(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    discrepancy_id: str
-    category: DiscrepancyCategory
-    severity: DiscrepancySeverity
-    resolution_track: Optional[ResolutionTrack] = None
-    summary: str
-    conflicting_sources: List[str] = Field(default_factory=list)
-    remediation_action: str
-
-
-class GroundTruthReadinessSummary(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    overall_status: str
-    fair_sale_readiness: str
-    inheritance_readiness: str
-    bank_pledge_readiness: str
-    dispute_delay_risk: str
-    resolution_path: List[str] = Field(default_factory=list)
-
-
-class GroundTruthExpectedOutcome(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    discrepancy_count: int = Field(..., ge=0)
-    collateral_status: CollateralStatus
-    bankability_score: int = Field(..., ge=0, le=100)
-
-
-class BundleGroundTruthValidation(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    bundle_id: str
-    case_name: str
-    case_type: CaseType
-    language_detected: List[str] = Field(default_factory=list)
-    jurisdiction: Jurisdiction
-    canonical_property: CanonicalProperty
-    legal_heirs: List[GroundTruthHeirEntry] = Field(default_factory=list)
-    documents: List[GroundTruthDocumentEntry] = Field(default_factory=list)
-    discrepancies: List[GroundTruthDiscrepancyEntry] = Field(default_factory=list)
-    readiness_assessment: Optional[GroundTruthReadinessSummary] = None
-    expected_outcome: GroundTruthExpectedOutcome
