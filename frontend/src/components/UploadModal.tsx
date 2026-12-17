@@ -1,5 +1,5 @@
-import { FileText, FolderPlus, Plus, Trash2, UploadCloud, X } from "lucide-react";
-import { useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { FileText, Plus, Trash2, UploadCloud, X } from "lucide-react";
+import { useRef, useState, type DragEvent, type FormEvent } from "react";
 import { ApiError, uploadCaseDocuments } from "../api";
 
 interface UploadModalProps {
@@ -76,7 +76,6 @@ export function UploadModal({
   onUploadCreated,
 }: UploadModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [skippedCount, setSkippedCount] = useState(0);
   const [caseTitle, setCaseTitle] = useState("");
@@ -85,14 +84,6 @@ export function UploadModal({
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    const el = folderInputRef.current;
-    if (el) {
-      el.setAttribute("webkitdirectory", "");
-      el.setAttribute("directory", "");
-    }
-  }, [open]);
 
   if (!open) return null;
 
@@ -257,17 +248,6 @@ export function UploadModal({
             }}
             className="hidden"
           />
-          <input
-            ref={folderInputRef}
-            type="file"
-            multiple
-            disabled={uploading}
-            onChange={(e) => {
-              if (e.target.files) ingestFiles(Array.from(e.target.files));
-              e.target.value = "";
-            }}
-            className="hidden"
-          />
 
           {files.length === 0 ? (
             <div
@@ -299,19 +279,7 @@ export function UploadModal({
                 >
                   Browse files
                 </button>
-                <button
-                  type="button"
-                  disabled={uploading}
-                  onClick={() => folderInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[#E7E5E4] bg-white px-4 py-1.5 text-xs font-medium text-[#292524] shadow-sm hover:bg-[#F6F4EE]"
-                >
-                  <FolderPlus className="h-3.5 w-3.5 text-[#78716C]" />
-                  <span>Browse folder</span>
-                </button>
               </div>
-              <p className="mt-2 text-[11px] text-[#78716C]">
-                Drag a folder or use Browse files to avoid browser folder confirmation.
-              </p>
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -335,15 +303,6 @@ export function UploadModal({
                   >
                     <Plus className="h-3 w-3" />
                     <span>Add files</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={uploading}
-                    onClick={() => folderInputRef.current?.click()}
-                    className="inline-flex items-center gap-1 rounded-full border border-[#E7E5E4] bg-white px-3 py-1 text-xs font-medium text-[#292524] hover:bg-[#F6F4EE] disabled:opacity-50"
-                  >
-                    <FolderPlus className="h-3 w-3" />
-                    <span>Add folder</span>
                   </button>
                   <button
                     type="button"
