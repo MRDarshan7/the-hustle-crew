@@ -56,7 +56,9 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     uploads_dir = tmp_path / "uploads"
     monkeypatch.setenv("DATABASE_PATH", str(db_file))
     monkeypatch.setenv("UPLOADS_DIR", str(uploads_dir))
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEYS", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("GROQ_API_KEYS", "")
     get_settings.cache_clear()
     app = create_app()
     with TestClient(app) as test_client:
@@ -199,8 +201,8 @@ def test_case_co_heir_patch_readiness_cures_run_and_removed_legacy_route(
     assert len(case_data["documents"]) == 8
     assert len(case_data["co_heirs"]) == 5
 
-    # Run endpoint returns 501; removed legacy bridge route returns 404
-    assert client.post(f"/api/cases/{case_id}/run").status_code == 501
+    # Run endpoint returns 503 when no API keys are configured; removed legacy bridge route returns 404
+    assert client.post(f"/api/cases/{case_id}/run").status_code == 503
     removed_bridge_path = f"/api/cases/{case_id}/" + "tem" + "enos-bridge"
     assert client.get(removed_bridge_path).status_code == 404
     assert client.get(f"/api/cases/{case_id}/readiness").status_code == 404

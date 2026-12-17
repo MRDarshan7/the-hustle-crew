@@ -1,0 +1,618 @@
+"""Unit and integration tests for LLMRouter, deterministic Agent 3 checks, and Agent 5 scorer."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, List
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import BaseModel
+
+from backend.app import db
+from backend.app.agents.discrepancy_auditor import run_deterministic_audit_checks
+from backend.app.agents.readiness_scorer import (
+    DeterministicReadinessScorer,
+    is_authority_resolution_evidence,
+)
+from backend.app.config import get_settings
+from backend.app.llm_client import LLMQuotaExhaustedError, LLMRouter
+from backend.app.main import create_app
+from backend.app.schemas import (
+    AuditResultPayload,
+    BoundariesNSEW,
+    CoHeirDiscussionStatus,
+    CollateralStatus,
+    CureAction,
+    CureEventRecord,
+    CureStatus,
+    DiscrepancyCategory,
+    DiscrepancyItem,
+    DiscrepancySeverity,
+    DocumentType,
+    EncumbranceEntry,
+    ExtractedExtent,
+    ExtractedFields,
+    ExtractedParty,
+    GeminiLandDocumentExtraction,
+    HeirStatus,
+    LegalHeirRecord,
+    ReadinessOverallStatus,
+    ResolutionTrack,
+    TitleLineageGraph,
+)
+
+
+class _DummyOutput(BaseModel):
+    answer: str
+
+
+class _FakeGeminiClient:
+    def __init__(self, key: str, behaviors: dict[str, Any], calls: List[str]) -> None:
+        self.key = key
+        self.behaviors = behaviors
+        self.calls = calls
+        self.models = self
+
+    def generate_content(self, *, model: str, contents: Any, config: Any) -> Any:
+        del model, contents, config
+        self.calls.append(self.key)
+        behavior = self.behaviors[self.key]
+        if isinstance(behavior, Exception):
+            raise behavior
+        return SimpleNamespace(text=behavior)
+
+
+def test_llm_router_round_robin_and_429_cooldown(tmp_path: Path) -> None:
+    calls: List[str] = []
+    behaviors = {
+        "k1": RuntimeError("429 RESOURCE_EXHAUSTED quota exceeded"),
+        "k2": '{"answer": "from_k2"}',
+        "k3": '{"answer": "from_k3"}',
+    }
+    now = [100.0]
+    router = LLMRouter(
+        gemini_keys=["k1", "k2", "k3"],
+        groq_keys=[],
+        time_fn=lambda: now[0],
+        gemini_client_factory=lambda key: _FakeGeminiClient(key, behaviors, calls),
+    )
+
+    # First call hits k1 (429 -> 60s cooldown), immediately rotates to k2
+    res1 = router.generate_text_structured_sync(
+        prompt="hello",
+        model_cls=_DummyOutput,
+        stage="s1",
+    )
+    assert res1.answer == "from_k2"
+    assert router.last_provider_used == "gemini"
+    assert router.last_key_slot == "gemini:key#2"
+
+    # Second call rotates to k3, skipping cooled-down k1
+    res2 = router.generate_text_structured_sync(
+        prompt="hello",
+        model_cls=_DummyOutput,
+        stage="s2",
+    )
+    assert res2.answer == "from_k3"
+    assert router.last_key_slot == "gemini:key#3"
+
+    # Third call still skips k1 while t < 160.0 and lands on k2
+    res3 = router.generate_text_structured_sync(
+        prompt="hello",
+        model_cls=_DummyOutput,
+        stage="s3",
+    )
+    assert res3.answer == "from_k2"
+    assert calls == ["k1", "k2", "k3", "k2"]
+
+    # After cooldown expires (t >= 160.0) and k1 recovers, cursor continues round-robin (k3 -> k1)
+    now[0] = 165.0
+    behaviors["k1"] = '{"answer": "from_k1_recovered"}'
+    res4 = router.generate_text_structured_sync(
+        prompt="hello",
+        model_cls=_DummyOutput,
+        stage="s4",
+    )
+    assert res4.answer == "from_k3"
+    res5 = router.generate_text_structured_sync(
+        prompt="hello",
+        model_cls=_DummyOutput,
+        stage="s5",
+    )
+    assert res5.answer == "from_k1_recovered"
+    assert router.last_key_slot == "gemini:key#1"
+
+
+def test_llm_router_gemini_to_groq_failover_with_json_repair() -> None:
+    gemini_calls: List[str] = []
+    groq_attempts = [0]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        groq_attempts[0] += 1
+        if groq_attempts[0] == 1:
+            # First attempt returns malformed JSON missing 'answer' field -> triggers repair retry
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": '{"wrong_field": 123}'}}]},
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"answer": "repaired_groq"}'}}]},
+        )
+
+    mock_http = httpx.Client(transport=httpx.MockTransport(handler))
+    router = LLMRouter(
+        gemini_keys=["g1"],
+        groq_keys=["q1"],
+        gemini_client_factory=lambda key: _FakeGeminiClient(
+            key, {"g1": RuntimeError("429 quota")}, gemini_calls
+        ),
+        http_client=mock_http,
+    )
+
+    out = router.generate_text_structured_sync(
+        prompt="test failover",
+        model_cls=_DummyOutput,
+        stage="audit",
+    )
+    assert out.answer == "repaired_groq"
+    assert groq_attempts[0] == 2
+    assert router.last_provider_used == "groq"
+    assert router.last_key_slot == "groq:key#1"
+    assert router.stage_trace["audit"]["fallback_used"] is True
+
+
+def test_llm_router_multimodal_is_gemini_only(tmp_path: Path) -> None:
+    img_path = tmp_path / "sample.png"
+    img_path.write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+    )
+    # Even with Groq keys configured, multimodal must never route to Groq
+    router = LLMRouter(
+        gemini_keys=[],
+        groq_keys=["groq-key-1"],
+    )
+    with pytest.raises(LLMQuotaExhaustedError):
+        router.generate_multimodal_structured_sync(
+            file_path=img_path,
+            prompt="read image",
+            model_cls=_DummyOutput,
+        )
+
+
+def test_agent3_deterministic_python_checks() -> None:
+    extractions = [
+        GeminiLandDocumentExtraction(
+            source_file="document_01.pdf",
+            document_type=DocumentType.SALE_DEED,
+            language_detected=["en"],
+            extracted_fields=ExtractedFields(
+                old_survey_numbers=["88/2"],
+                extent=ExtractedExtent(acres=1.40),
+                boundaries_nsew=BoundariesNSEW(north="Old S.No. 88/1 (Muthusamy)"),
+            ),
+            anomalies_observed=[],
+        ),
+        GeminiLandDocumentExtraction(
+            source_file="document_02.pdf",
+            document_type=DocumentType.PATTA_CHITTA,
+            language_detected=["ta", "en"],
+            extracted_fields=ExtractedFields(
+                resurvey_numbers=["119/4A"],
+                extent=ExtractedExtent(acres=1.33),
+                parties=[
+                    ExtractedParty(
+                        role="Pattadar",
+                        name="K. Subramaniyan",
+                        status_note="Deceased 2011; unmutated",
+                    )
+                ],
+            ),
+            anomalies_observed=["Unmutated patta in deceased name"],
+        ),
+        GeminiLandDocumentExtraction(
+            source_file="document_03.png",
+            document_type=DocumentType.VAO_ADANGAL,
+            language_detected=["ta"],
+            extracted_fields=ExtractedFields(
+                handwritten_margin_notes=["Annual kist Rs. 140; unpaid kist arrears Rs. 420"],
+            ),
+            anomalies_observed=[],
+        ),
+        GeminiLandDocumentExtraction(
+            source_file="document_04.pdf",
+            document_type=DocumentType.ENCUMBRANCE_CERTIFICATE,
+            language_detected=["en"],
+            extracted_fields=ExtractedFields(
+                encumbrance_entries=[
+                    EncumbranceEntry(
+                        doc_no_year="3915/2008",
+                        nature="Simple Mortgage",
+                        executant="K. Subramanian",
+                        claimant="Tambaram PACCS",
+                        amount_inr=350000.0,
+                        discharge_recorded=False,
+                    ),
+                    EncumbranceEntry(
+                        doc_no_year="2219/2014",
+                        nature="General Power of Attorney (GPA)",
+                        executant="V. Murugan",
+                        claimant="S. Gunasekaran",
+                        discharge_recorded=False,
+                    ),
+                ]
+            ),
+            anomalies_observed=[],
+        ),
+        GeminiLandDocumentExtraction(
+            source_file="document_05.png",
+            document_type=DocumentType.FMB_SKETCH,
+            language_detected=["en"],
+            extracted_fields=ExtractedFields(
+                resurvey_numbers=["119/4A"],
+                boundaries_nsew=BoundariesNSEW(north="S.No. 120/2 (Poramboke Canal)"),
+            ),
+            anomalies_observed=["Conflict on northern canal boundary"],
+        ),
+        GeminiLandDocumentExtraction(
+            source_file="document_06.png",
+            document_type=DocumentType.PRIVATE_SALE_MEMO,
+            language_detected=["ta"],
+            extracted_fields=ExtractedFields(
+                handwritten_margin_notes=["Unregistered cash sale memo Rs. 9,00,000"],
+            ),
+            anomalies_observed=[],
+        ),
+    ]
+    lineage = TitleLineageGraph(
+        case_id="CASE-DET",
+        patta_mutated=False,
+        years_unmutated=15,
+    )
+    det = run_deterministic_audit_checks(extractions, lineage)
+    cats = {d.category for d in det.discrepancies}
+    assert DiscrepancyCategory.AREA_EXTENT_DRIFT in cats
+    assert DiscrepancyCategory.SURVEY_RESURVEY_CORRELATION_GAP in cats
+    assert DiscrepancyCategory.BOUNDARY_NEIGHBOR_CONFLICT in cats
+    assert DiscrepancyCategory.UNRELEASED_MORTGAGE_ENCUMBRANCE in cats
+    assert DiscrepancyCategory.UNAUTHORIZED_GPA_OR_PARTIAL_SALE in cats
+    assert DiscrepancyCategory.UNMUTATED_DECEASED_PATTADAR in cats
+    assert DiscrepancyCategory.UNREGISTERED_CHAIN_TRANSFER in cats
+    assert len(det.kist_notes) == 1
+    assert "3.0 yrs" in det.kist_notes[0]
+    assert len(det.silo_completeness) == 4
+
+
+def test_agent5_deterministic_3_pillar_scoring_and_court_guard() -> None:
+    scorer = DeterministicReadinessScorer()
+
+    # 1. Clean control
+    clean_audit = AuditResultPayload(
+        audit_id="AUD-CLEAN",
+        case_id="CASE-CLEAN",
+        discrepancy_count=0,
+        discrepancies=[],
+        cure_actions=[],
+        created_at="2026-12-17T00:00:00Z",
+    )
+    clean_heirs = [
+        LegalHeirRecord(
+            heir_id="H1",
+            name="S. Anitha",
+            relationship="Sole Owner",
+            status=HeirStatus.SOLE_OWNER,
+            consent_obtained=True,
+            discussion_status=CoHeirDiscussionStatus.CONSENTED,
+        )
+    ]
+    clean_r = scorer.score_sync(
+        case_id="CASE-CLEAN",
+        financial_context=None,
+        canonical_property=None,
+        audit_payload=clean_audit,
+        co_heirs=clean_heirs,
+    )
+    assert 90 <= clean_r.title_readiness_score <= 98
+    assert clean_r.overall_status == ReadinessOverallStatus.READY
+    assert clean_r.collateral_status == CollateralStatus.COLLATERAL_ELIGIBLE
+
+    # 2. Boundary drift (sole owner -> inheritance pillar stays high!)
+    drift_audit = AuditResultPayload(
+        audit_id="AUD-DRIFT",
+        case_id="CASE-DRIFT",
+        discrepancy_count=2,
+        discrepancies=[
+            DiscrepancyItem(
+                discrepancy_id="D1",
+                category=DiscrepancyCategory.SURVEY_RESURVEY_CORRELATION_GAP,
+                severity=DiscrepancySeverity.HIGH,
+                resolution_track=ResolutionTrack.REVENUE_AUTHORITY_DECISION,
+                summary="Missing correlation",
+                remediation_action="Get A-Register extract",
+            ),
+            DiscrepancyItem(
+                discrepancy_id="D2",
+                category=DiscrepancyCategory.BOUNDARY_NEIGHBOR_CONFLICT,
+                severity=DiscrepancySeverity.CRITICAL,
+                resolution_track=ResolutionTrack.REVENUE_AUTHORITY_DECISION,
+                summary="Northern canal mismatch",
+                remediation_action="Surveyor verification",
+            ),
+        ],
+        created_at="2026-12-17T00:00:00Z",
+    )
+    drift_r = scorer.score_sync(
+        case_id="CASE-DRIFT",
+        financial_context=None,
+        canonical_property=None,
+        audit_payload=drift_audit,
+        co_heirs=clean_heirs,
+    )
+    assert 45 <= drift_r.title_readiness_score <= 60
+    assert drift_r.inheritance_readiness.score >= 85
+    assert drift_r.fair_sale_readiness.score < 60
+
+    # 3. Curable unpartitioned estate -> score lifts strongly as cures & consent land
+    unpart_audit = AuditResultPayload(
+        audit_id="AUD-A",
+        case_id="CASE-A",
+        discrepancy_count=4,
+        discrepancies=[
+            DiscrepancyItem(
+                discrepancy_id="DA1",
+                category=DiscrepancyCategory.UNMUTATED_DECEASED_PATTADAR,
+                severity=DiscrepancySeverity.CRITICAL,
+                resolution_track=ResolutionTrack.ADMINISTRATIVE_OR_CONSENSUAL,
+                summary="Deceased pattadar",
+                remediation_action="Mutate patta",
+            ),
+            DiscrepancyItem(
+                discrepancy_id="DA2",
+                category=DiscrepancyCategory.AREA_EXTENT_DRIFT,
+                severity=DiscrepancySeverity.HIGH,
+                resolution_track=ResolutionTrack.REVENUE_AUTHORITY_DECISION,
+                summary="0.07 acre drift",
+                remediation_action="Survey demarcation",
+            ),
+            DiscrepancyItem(
+                discrepancy_id="DA3",
+                category=DiscrepancyCategory.ABSENT_CO_HEIR_UNPARTITIONED,
+                severity=DiscrepancySeverity.CRITICAL,
+                resolution_track=ResolutionTrack.ADMINISTRATIVE_OR_CONSENSUAL,
+                summary="Absent co-heir",
+                remediation_action="Register partition deed",
+            ),
+            DiscrepancyItem(
+                discrepancy_id="DA4",
+                category=DiscrepancyCategory.UNRELEASED_MORTGAGE_ENCUMBRANCE,
+                severity=DiscrepancySeverity.CRITICAL,
+                resolution_track=ResolutionTrack.ADMINISTRATIVE_OR_CONSENSUAL,
+                summary="Uncancelled mortgage",
+                remediation_action="Register discharge",
+            ),
+        ],
+        cure_actions=[
+            CureAction(cure_id="C1", discrepancy_id="DA1", title="Mutate", action_description="Mutate patta"),
+            CureAction(cure_id="C3", discrepancy_id="DA3", title="Partition", action_description="Partition deed"),
+            CureAction(cure_id="C4", discrepancy_id="DA4", title="Discharge", action_description="Discharge receipt"),
+        ],
+        created_at="2026-12-17T00:00:00Z",
+    )
+    unpart_heirs = [
+        LegalHeirRecord(
+            heir_id="HA1",
+            name="S. Raghavan",
+            relationship="Son",
+            status=HeirStatus.LIVING_RESIDENT,
+            consent_obtained=True,
+        ),
+        LegalHeirRecord(
+            heir_id="HA2",
+            name="D. Meenakshi",
+            relationship="Daughter",
+            status=HeirStatus.LIVING_ABSENT_OVERSEAS,
+            consent_obtained=False,
+        ),
+    ]
+    before_r = scorer.score_sync(
+        case_id="CASE-A",
+        financial_context=None,
+        canonical_property=None,
+        audit_payload=unpart_audit,
+        co_heirs=unpart_heirs,
+    )
+    assert 25 <= before_r.title_readiness_score <= 42
+
+    unpart_heirs[1].consent_obtained = True
+    cures = [
+        CureEventRecord(
+            event_id="E1",
+            case_id="CASE-A",
+            cure_id="C1",
+            discrepancy_id="DA1",
+            action="Patta mutated",
+            status_after=CureStatus.COMPLETED,
+            actor="Owner",
+            created_at="2026-12-17T01:00:00Z",
+        ),
+        CureEventRecord(
+            event_id="E2",
+            case_id="CASE-A",
+            cure_id="C3",
+            discrepancy_id="DA3",
+            action="Partition registered",
+            status_after=CureStatus.COMPLETED,
+            actor="Owner",
+            created_at="2026-12-17T01:05:00Z",
+        ),
+        CureEventRecord(
+            event_id="E3",
+            case_id="CASE-A",
+            cure_id="C4",
+            discrepancy_id="DA4",
+            action="Discharge registered",
+            status_after=CureStatus.COMPLETED,
+            actor="Owner",
+            created_at="2026-12-17T01:10:00Z",
+        ),
+    ]
+    after_r = scorer.score_sync(
+        case_id="CASE-A",
+        financial_context=None,
+        canonical_property=None,
+        audit_payload=unpart_audit,
+        co_heirs=unpart_heirs,
+        cure_events=cures,
+    )
+    assert after_r.title_readiness_score >= before_r.title_readiness_score + 40
+
+    # 4. Civil Court matter cannot be checkbox auto-cleared without resolution evidence
+    court_audit = AuditResultPayload(
+        audit_id="AUD-D",
+        case_id="CASE-D",
+        discrepancy_count=1,
+        discrepancies=[
+            DiscrepancyItem(
+                discrepancy_id="DD11",
+                category=DiscrepancyCategory.RIVAL_OWNERSHIP_CLAIM_COURT,
+                severity=DiscrepancySeverity.CRITICAL,
+                resolution_track=ResolutionTrack.CIVIL_COURT_MATTER,
+                summary="Active civil suit O.S. 184/2025",
+                remediation_action="Await Sub-Court decree",
+            )
+        ],
+        cure_actions=[
+            CureAction(
+                cure_id="CD11",
+                discrepancy_id="DD11",
+                title="Suit Resolution",
+                action_description="Obtain decree",
+                resolution_track=ResolutionTrack.CIVIL_COURT_MATTER,
+            )
+        ],
+        created_at="2026-12-17T00:00:00Z",
+    )
+    bogus_cure = [
+        CureEventRecord(
+            event_id="EC1",
+            case_id="CASE-D",
+            cure_id="CD11",
+            discrepancy_id="DD11",
+            action="Clicked checkbox",
+            status_after=CureStatus.COMPLETED,
+            actor="User",
+            evidence_note="checked",
+            created_at="2026-12-17T01:00:00Z",
+        )
+    ]
+    still_blocked = scorer.score_sync(
+        case_id="CASE-D",
+        financial_context=None,
+        canonical_property=None,
+        audit_payload=court_audit,
+        co_heirs=clean_heirs,
+        cure_events=bogus_cure,
+    )
+    assert still_blocked.overall_status == ReadinessOverallStatus.AUTHORITY_ESCALATION_REQUIRED
+    assert is_authority_resolution_evidence("Final decree passed in O.S. 184/2025") is True
+    assert is_authority_resolution_evidence("checked") is False
+
+
+def test_api_court_cure_guard_and_petition_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "api_guard.db"
+    monkeypatch.setenv("DATABASE_PATH", str(db_file))
+    monkeypatch.setenv("GEMINI_API_KEYS", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("GROQ_API_KEYS", "")
+    get_settings.cache_clear()
+
+    app = create_app()
+    with TestClient(app) as client:
+        case_resp = client.post("/api/cases/from-bundle/bundle_d_heavily_entangled_estate")
+        assert case_resp.status_code == 201
+        case_data = case_resp.json()
+        case_id = case_data["case_id"]
+        assert len(case_data["documents"]) == 8
+        assert case_data["documents"][0]["neutral_alias"] == "document_01.pdf"
+
+        # Seed audit + petition artifact directly in DB to verify API court guard & download
+        audit = AuditResultPayload(
+            audit_id="AUD-TEST",
+            case_id=case_id,
+            discrepancy_count=1,
+            discrepancies=[
+                DiscrepancyItem(
+                    discrepancy_id="DISC-COURT",
+                    category=DiscrepancyCategory.RIVAL_OWNERSHIP_CLAIM_COURT,
+                    severity=DiscrepancySeverity.CRITICAL,
+                    resolution_track=ResolutionTrack.CIVIL_COURT_MATTER,
+                    summary="Active O.S. 184/2025",
+                    remediation_action="Await court decree",
+                )
+            ],
+            cure_actions=[
+                CureAction(
+                    cure_id="CURE-COURT",
+                    discrepancy_id="DISC-COURT",
+                    title="Court Resolution",
+                    action_description="Await decree",
+                    resolution_track=ResolutionTrack.CIVIL_COURT_MATTER,
+                )
+            ],
+            created_at="2026-12-17T00:00:00Z",
+        )
+        db.save_audit_result(
+            db_file,
+            case_id=case_id,
+            pipeline_mode="TEST",
+            discrepancy_count=1,
+            audit_payload=audit.model_dump(mode="json"),
+        )
+        db.save_case_artifact(
+            db_file,
+            case_id=case_id,
+            artifact_type="advocate_court_dossier",
+            title="Advocate Court Dossier",
+            content_markdown="# Dossier\nPrepared for counsel.",
+        )
+
+        # Attempting to complete Civil Court cure without court decree evidence -> 422
+        blocked = client.post(
+            f"/api/cases/{case_id}/cures",
+            json={
+                "cure_id": "CURE-COURT",
+                "discrepancy_id": "DISC-COURT",
+                "action": "Checked off",
+                "status_after": "COMPLETED",
+                "evidence_note": "done",
+            },
+        )
+        assert blocked.status_code == 422
+
+        # With valid court order/decree reference -> 201 and readiness recomputed
+        allowed = client.post(
+            f"/api/cases/{case_id}/cures",
+            json={
+                "cure_id": "CURE-COURT",
+                "discrepancy_id": "DISC-COURT",
+                "action": "Filed Sub-Court decree",
+                "status_after": "COMPLETED",
+                "evidence_note": "Final Decree dated 2026-11-10 in O.S. 184/2025",
+            },
+        )
+        assert allowed.status_code == 201
+        assert client.get(f"/api/cases/{case_id}/readiness").json()["overall_status"] == "READY"
+
+        # Download petition markdown
+        dl = client.get(f"/api/cases/{case_id}/petitions/advocate_court_dossier?download=true")
+        assert dl.status_code == 200
+        assert "text/markdown" in dl.headers["content-type"]
+        assert "# Dossier" in dl.text
+
+    get_settings.cache_clear()
