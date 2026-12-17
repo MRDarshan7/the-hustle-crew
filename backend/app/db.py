@@ -35,9 +35,16 @@ def compute_file_sha256(file_path: Path) -> str:
     return digest.hexdigest()
 
 
-def compute_doc_set_sha256(file_hashes: List[str]) -> str:
-    """Compute a content-addressed SHA-256 over the sorted document hashes."""
+def compute_doc_set_sha256(
+    file_hashes: List[str],
+    *,
+    pipeline_version: Optional[str] = None,
+    model_id: Optional[str] = None,
+) -> str:
+    """Compute an order- and filename-independent SHA-256 over sorted document hashes."""
     joined = "|".join(sorted(file_hashes))
+    if pipeline_version:
+        joined = f"{pipeline_version}|{model_id or ''}|{joined}"
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()
 
 

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Respon
 from fastapi.responses import FileResponse
 
 from .. import db
-from ..agents.orchestrator import PIPELINE_VERSION, PipelineOrchestrator
+from ..agents.orchestrator import PipelineOrchestrator, lookup_pipeline_cache
 from ..agents.readiness_scorer import is_authority_resolution_evidence
 from ..config import PROJECT_ROOT, Settings, get_settings
 from ..llm_client import LLMQuotaExhaustedError
@@ -43,7 +43,7 @@ from ..schemas import (
 
 router = APIRouter(prefix="/api", tags=["cases"])
 
-SUPPORTED_ARTIFACT_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
+SUPPORTED_ARTIFACT_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
 
 
 def _infer_document_type(filename: str) -> Optional[str]:
@@ -374,6 +374,23 @@ async def upload_case_documents(
             detail="At least one PDF or image file must be uploaded.",
         )
 
+    valid_uploads: List[tuple[str, str, bytes]] = []
+    for idx, upload in enumerate(files, start=1):
+        # Strip any browser directory / webkitRelativePath prefix cleanly
+        raw_filename = (upload.filename or f"upload_{idx}.bin").replace("\\", "/")
+        orig_name = Path(raw_filename).name or f"upload_{idx}.bin"
+        suffix = Path(orig_name).suffix.lower()
+        content = await upload.read()
+        if suffix not in SUPPORTED_ARTIFACT_SUFFIXES:
+            continue
+        valid_uploads.append((orig_name, suffix, content))
+
+    if not valid_uploads:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No supported document files found. Allowed formats: PDF, PNG, JPG, WEBP, TIF.",
+        )
+
     db_path = settings.resolved_database_path
     case_id = f"CASE-{uuid4().hex[:10].upper()}"
     upload_dir = settings.resolved_uploads_dir / case_id
@@ -387,18 +404,9 @@ async def upload_case_documents(
         status=CaseStatus.CREATED.value,
     )
 
-    for idx, upload in enumerate(files, start=1):
-        orig_name = Path(upload.filename or f"upload_{idx}.bin").name
-        suffix = Path(orig_name).suffix.lower()
-        if suffix not in SUPPORTED_ARTIFACT_SUFFIXES:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unsupported file type '{suffix}' for '{orig_name}'. Allowed: PDF, PNG, JPG, WEBP.",
-            )
-
+    for idx, (orig_name, suffix, content) in enumerate(valid_uploads, start=1):
         neutral_alias = build_neutral_doc_alias(idx, suffix)
         target_path = upload_dir / neutral_alias
-        content = await upload.read()
         target_path.write_bytes(content)
 
         sha256 = db.compute_file_sha256(target_path)
@@ -564,7 +572,7 @@ def run_case_pipeline(
     has_pipeline_cache = bool(
         use_cache
         and not force_reextract
-        and db.get_pipeline_cache(db_path, doc_set_sha256, PIPELINE_VERSION) is not None
+        and lookup_pipeline_cache(db_path, doc_set_sha256, settings) is not None
     )
 
     if (

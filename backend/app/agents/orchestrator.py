@@ -34,6 +34,58 @@ from .silo_extractor import EXTRACTOR_VERSION, SiloDocumentExtractor, map_docume
 
 PIPELINE_VERSION = "v3_ps1_consistent"
 
+
+def active_pipeline_model(settings: Settings) -> str:
+    """Return the active primary model identifier governing cache validity."""
+    if settings.openrouter_configured:
+        return settings.OPENROUTER_MODEL
+    if settings.gemini_configured:
+        return settings.GEMINI_FLASH_MODEL
+    if settings.groq_configured:
+        return settings.GROQ_MODEL
+    return settings.OPENROUTER_MODEL
+
+
+def pipeline_cache_version_key(settings: Settings) -> str:
+    """Return pipeline cache key combining pipeline version, extractor version, and model ID."""
+    return f"{PIPELINE_VERSION}:{EXTRACTOR_VERSION}:{active_pipeline_model(settings)}"
+
+
+def lookup_pipeline_cache(
+    db_path: Path,
+    doc_set_sha256: str,
+    settings: Settings,
+) -> Optional[Dict[str, Any]]:
+    """Look up model/extractor-scoped pipeline cache, with safe compatibility for existing warm rows."""
+    scoped = db.get_pipeline_cache(
+        db_path, doc_set_sha256, pipeline_version=pipeline_cache_version_key(settings)
+    )
+    if scoped is not None:
+        return scoped
+
+    legacy = db.get_pipeline_cache(db_path, doc_set_sha256, pipeline_version=PIPELINE_VERSION)
+    if legacy is None:
+        return None
+
+    no_live_keys = (
+        not settings.openrouter_configured
+        and not settings.gemini_configured
+        and not settings.groq_configured
+    )
+    if no_live_keys:
+        return legacy
+
+    target_model = active_pipeline_model(settings)
+    trace = legacy.get("provider_trace") or {}
+    trace_models = {
+        v.get("model")
+        for v in trace.values()
+        if isinstance(v, dict) and v.get("model")
+    }
+    if not trace_models or target_model in trace_models:
+        return legacy
+    return None
+
 STAGE_ORDER = (
     "AGENT_1_EXTRACT",
     "AGENT_2_LINEAGE",
@@ -126,6 +178,7 @@ class PipelineOrchestrator:
         t_start = time.perf_counter()
 
         ext_by_sha = {item["sha256"]: item for item in cached["extractions"]}
+        alias_map: Dict[str, str] = {}
         detected_langs: List[str] = list(cached.get("language_detected") or [])
         t_s1 = time.perf_counter()
         for idx, doc_row in enumerate(doc_rows, start=1):
@@ -135,6 +188,9 @@ class PipelineOrchestrator:
             doc_type = entry.get("document_type") or doc_row.get("document_type")
             silo = entry.get("silo") or doc_row.get("silo")
             if ext_dict:
+                old_alias = ext_dict.get("source_file")
+                if old_alias:
+                    alias_map[str(old_alias)] = doc_row["neutral_alias"]
                 ext_dict = dict(ext_dict)
                 ext_dict["source_file"] = doc_row["neutral_alias"]
             masked_label = neutral_display_label(bundle_id, idx, doc_type)
@@ -178,11 +234,46 @@ class PipelineOrchestrator:
             lg = dict(audit_dict["lineage_graph"])
             lg["case_id"] = case_id
             lg["legal_heirs"] = [h.model_dump(mode="json") for h in co_heirs]
+            if alias_map:
+                if lg.get("nodes"):
+                    remapped_nodes = []
+                    for n in lg["nodes"]:
+                        nc = dict(n)
+                        if nc.get("source_alias") in alias_map:
+                            nc["source_alias"] = alias_map[nc["source_alias"]]
+                        remapped_nodes.append(nc)
+                    lg["nodes"] = remapped_nodes
+                if lg.get("edges"):
+                    remapped_edges = []
+                    for e in lg["edges"]:
+                        ec = dict(e)
+                        if ec.get("source_alias") in alias_map:
+                            ec["source_alias"] = alias_map[ec["source_alias"]]
+                        remapped_edges.append(ec)
+                    lg["edges"] = remapped_edges
             audit_dict["lineage_graph"] = lg
+        if alias_map and audit_dict.get("discrepancies"):
+            remapped_discs = []
+            for d in audit_dict["discrepancies"]:
+                dc = dict(d)
+                if dc.get("conflicting_sources"):
+                    dc["conflicting_sources"] = [
+                        alias_map.get(s, s) for s in dc["conflicting_sources"]
+                    ]
+                remapped_discs.append(dc)
+            audit_dict["discrepancies"] = remapped_discs
         matrix_dict = cached.get("register_matrix")
         if matrix_dict:
             matrix_dict = dict(matrix_dict)
             matrix_dict["case_id"] = case_id
+            if alias_map and matrix_dict.get("rows"):
+                remapped_rows = []
+                for r in matrix_dict["rows"]:
+                    rc = dict(r)
+                    if rc.get("source_alias") in alias_map:
+                        rc["source_alias"] = alias_map[rc["source_alias"]]
+                    remapped_rows.append(rc)
+                matrix_dict["rows"] = remapped_rows
             audit_dict["register_matrix"] = matrix_dict
         audit_ms = max(1, int((time.perf_counter() - t_s3) * 1000))
 
@@ -327,9 +418,7 @@ class PipelineOrchestrator:
         bundle_id = case_row.get("bundle_id")
         doc_set_sha256 = db.compute_doc_set_sha256([d["sha256"] for d in doc_rows])
         cached_pipeline = (
-            db.get_pipeline_cache(
-                db_path, doc_set_sha256, pipeline_version=PIPELINE_VERSION
-            )
+            lookup_pipeline_cache(db_path, doc_set_sha256, self.settings)
             if (use_cache and not force_reextract)
             else None
         )
@@ -701,7 +790,7 @@ class PipelineOrchestrator:
             db.upsert_pipeline_cache(
                 db_path,
                 doc_set_sha256=doc_set_sha256,
-                pipeline_version=PIPELINE_VERSION,
+                pipeline_version=pipeline_cache_version_key(self.settings),
                 extractions=cached_doc_records,
                 audit_payload=draft_audit.model_dump(mode="json"),
                 register_matrix=register_matrix.model_dump(mode="json"),

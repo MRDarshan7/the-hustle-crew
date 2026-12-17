@@ -133,7 +133,7 @@ def _render_file_to_raw_images(
     max_pdf_pages: int = 8,
 ) -> List[Tuple[bytes, str]]:
     suffix = file_path.suffix.lower()
-    if suffix == ".pdf":
+    if suffix in {".pdf", ".tif", ".tiff"}:
         images: List[Tuple[bytes, str]] = []
         with pymupdf.open(str(file_path)) as doc:
             page_count = min(len(doc), max_pdf_pages)
@@ -142,7 +142,7 @@ def _render_file_to_raw_images(
                 pix = page.get_pixmap(dpi=dpi, alpha=False)
                 images.append((pix.tobytes("png"), "image/png"))
         if not images:
-            raise LLMRouterError(f"PDF '{file_path.name}' contains 0 renderable pages.")
+            raise LLMRouterError(f"Document '{file_path.name}' contains 0 renderable pages.")
         return images
 
     mime_type, _ = mimetypes.guess_type(str(file_path))
