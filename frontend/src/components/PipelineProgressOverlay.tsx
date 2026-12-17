@@ -1,12 +1,20 @@
 import { AlertCircle, CheckCircle2, Database, Loader2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCaseStatus } from "../api";
 import type { CaseStatusResponse, StageProgressItem } from "../types";
 import { formatDurationMs } from "../utils/display";
 
+export interface CompletedOverlaySnapshot {
+  caseId: string;
+  runMode: string | null;
+  stages: StageProgressItem[];
+}
+
 interface PipelineProgressOverlayProps {
   visible: boolean;
   caseId: string | null;
+  completedSnapshot?: CompletedOverlaySnapshot | null;
+  onVisualComplete?: () => void;
   title?: string;
   subtitle?: string;
 }
@@ -16,6 +24,14 @@ interface StageMeta {
   shortName: string;
   subtitle: string;
 }
+
+const STAGE_ORDER = [
+  "AGENT_1_EXTRACT",
+  "AGENT_2_LINEAGE",
+  "AGENT_3_AUDIT",
+  "AGENT_4_CURE",
+  "AGENT_5_SCORE",
+] as const;
 
 const STAGE_META: Record<string, StageMeta> = {
   AGENT_1_EXTRACT: {
@@ -45,7 +61,7 @@ const STAGE_META: Record<string, StageMeta> = {
   },
 };
 
-const DEFAULT_STAGES: StageProgressItem[] = Object.keys(STAGE_META).map((stage) => ({
+const DEFAULT_STAGES: StageProgressItem[] = STAGE_ORDER.map((stage) => ({
   stage,
   status: "PENDING",
   elapsed_ms: null,
@@ -53,17 +69,32 @@ const DEFAULT_STAGES: StageProgressItem[] = Object.keys(STAGE_META).map((stage) 
   detail: null,
 }));
 
+export const STAGE_PACE_MS = 700;
+
 export function PipelineProgressOverlay({
   visible,
   caseId,
+  completedSnapshot = null,
+  onVisualComplete,
   title = "Analyzing Land Record Bundle",
   subtitle = "Polling live backend pipeline progress...",
 }: PipelineProgressOverlayProps) {
   const [statusSnap, setStatusSnap] = useState<CaseStatusResponse | null>(null);
+  const [visualStep, setVisualStep] = useState<number>(1);
+  const completedCallbackFiredRef = useRef(false);
+  const onCompleteRef = useRef(onVisualComplete);
+  onCompleteRef.current = onVisualComplete;
 
+  // Poll backend /status while pipeline is still executing
   useEffect(() => {
     if (!visible || !caseId) {
       setStatusSnap(null);
+      setVisualStep(1);
+      completedCallbackFiredRef.current = false;
+      return;
+    }
+
+    if (completedSnapshot && completedSnapshot.caseId === caseId) {
       return;
     }
 
@@ -88,14 +119,108 @@ export function PipelineProgressOverlay({
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [visible, caseId]);
+  }, [visible, caseId, completedSnapshot]);
+
+  // Smooth sequential visual pacing (~700 ms per stage, ~3.5 s min on fast runs)
+  const effectiveStages =
+    completedSnapshot && completedSnapshot.caseId === caseId && completedSnapshot.stages.length > 0
+      ? completedSnapshot.stages
+      : statusSnap && statusSnap.stage_progress.length > 0
+      ? statusSnap.stage_progress
+      : DEFAULT_STAGES;
+
+  const isBackendDone = Boolean(
+    completedSnapshot && completedSnapshot.caseId === caseId
+  );
+
+  let backendProgressStep = 1;
+  if (isBackendDone) {
+    backendProgressStep = 6;
+  } else if (statusSnap) {
+    if (statusSnap.current_stage === "DONE") {
+      backendProgressStep = 6;
+    } else {
+      const idx = STAGE_ORDER.indexOf(
+        statusSnap.current_stage as (typeof STAGE_ORDER)[number]
+      );
+      if (idx >= 0) {
+        backendProgressStep = idx + 1;
+      } else {
+        const doneOrRunning = effectiveStages.filter(
+          (s) => s.status !== "PENDING"
+        ).length;
+        backendProgressStep = Math.max(1, doneOrRunning);
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (!visible || !caseId) return;
+
+    if (visualStep < backendProgressStep) {
+      const timer = window.setTimeout(() => {
+        setVisualStep((prev) => Math.min(backendProgressStep, prev + 1));
+      }, STAGE_PACE_MS);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (
+      isBackendDone &&
+      visualStep >= 6 &&
+      !completedCallbackFiredRef.current
+    ) {
+      const doneHoldTimer = window.setTimeout(() => {
+        if (!completedCallbackFiredRef.current) {
+          completedCallbackFiredRef.current = true;
+          onCompleteRef.current?.();
+        }
+      }, 220);
+      return () => window.clearTimeout(doneHoldTimer);
+    }
+    return undefined;
+  }, [visible, caseId, visualStep, backendProgressStep, isBackendDone]);
 
   if (!visible) return null;
 
-  const stages =
-    statusSnap && statusSnap.stage_progress.length > 0
-      ? statusSnap.stage_progress
-      : DEFAULT_STAGES;
+  const runMode =
+    (completedSnapshot && completedSnapshot.caseId === caseId
+      ? completedSnapshot.runMode
+      : statusSnap?.run_mode) ?? null;
+
+  const displayStages: StageProgressItem[] = effectiveStages.map((item, idx) => {
+    const stepNum = idx + 1;
+    if (item.status === "FAILED") {
+      return item;
+    }
+    if (stepNum < visualStep) {
+      return item.status === "PENDING" || item.status === "RUNNING"
+        ? { ...item, status: "DONE" }
+        : item;
+    }
+    if (stepNum === visualStep) {
+      return {
+        stage: item.stage,
+        status: "RUNNING",
+        elapsed_ms: null,
+        provider_slot: null,
+        detail: STAGE_META[item.stage]?.subtitle ?? item.detail,
+      };
+    }
+    return {
+      stage: item.stage,
+      status: "PENDING",
+      elapsed_ms: null,
+      provider_slot: null,
+      detail: null,
+    };
+  });
+
+  const activeStageKey =
+    visualStep <= STAGE_ORDER.length ? STAGE_ORDER[visualStep - 1] : "DONE";
+  const activeFriendlyName =
+    activeStageKey === "DONE"
+      ? "Complete"
+      : STAGE_META[activeStageKey]?.shortName ?? activeStageKey;
 
   return (
     <div
@@ -113,15 +238,8 @@ export function PipelineProgressOverlay({
             <div>
               <h2 className="text-lg font-semibold text-[#292524]">{title}</h2>
               <p className="text-xs text-[#78716C]">
-                {statusSnap?.run_mode
-                  ? `Mode: ${statusSnap.run_mode} · Active: ${
-                      STAGE_META[statusSnap.current_stage]?.shortName ??
-                      (statusSnap.current_stage === "DONE"
-                        ? "Complete"
-                        : statusSnap.current_stage === "FAILED"
-                        ? "Failed"
-                        : statusSnap.current_stage)
-                    }`
+                {runMode
+                  ? `Mode: ${runMode} · Active: ${activeFriendlyName}`
                   : subtitle}
               </p>
             </div>
@@ -134,7 +252,7 @@ export function PipelineProgressOverlay({
         </div>
 
         <ol className="mt-5 space-y-2.5">
-          {stages.map((item) => {
+          {displayStages.map((item) => {
             const meta = STAGE_META[item.stage];
             const label = meta?.title ?? item.stage;
             const stageSubtitle = meta?.subtitle;
@@ -146,7 +264,7 @@ export function PipelineProgressOverlay({
             return (
               <li
                 key={item.stage}
-                className={`rounded-2xl border px-3.5 py-2.5 text-sm transition-colors ${
+                className={`rounded-2xl border px-3.5 py-2.5 text-sm transition-colors duration-200 ${
                   isFailed
                     ? "border-[#FCA5A5] bg-[#FEE2E2] text-[#991B1B]"
                     : isRunning
@@ -176,13 +294,19 @@ export function PipelineProgressOverlay({
                       {stageSubtitle && (
                         <p className="mt-0.5 text-[11px] opacity-75">{stageSubtitle}</p>
                       )}
-                      {(item.detail || item.provider_slot) && (
+                      {(item.detail && item.detail !== stageSubtitle) ||
+                      item.provider_slot ? (
                         <p className="mt-0.5 text-[11px] font-medium opacity-90">
-                          {[item.detail, item.provider_slot]
+                          {[
+                            item.detail && item.detail !== stageSubtitle
+                              ? item.detail
+                              : null,
+                            item.provider_slot,
+                          ]
                             .filter(Boolean)
                             .join(" · ")}
                         </p>
-                      )}
+                      ) : null}
                     </div>
                   </div>
 

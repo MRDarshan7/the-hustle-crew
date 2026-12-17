@@ -309,6 +309,9 @@ export function UploadModal({
                   <span>Browse folder</span>
                 </button>
               </div>
+              <p className="mt-2 text-[11px] text-[#78716C]">
+                Drag a folder or use Browse files to avoid browser folder confirmation.
+              </p>
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -391,7 +394,7 @@ export function UploadModal({
               onChange={(e) => setUseCachedMatch(e.target.checked)}
               className="h-4 w-4 accent-[#292524]"
             />
-            <span>Reuse cached analysis if exact files match</span>
+            <span className="font-medium">Use cache</span>
           </label>
 
           {errorMsg && (

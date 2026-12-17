@@ -1,5 +1,4 @@
 import {
-  ArrowRight,
   FolderOpen,
   Languages,
   Layers,
@@ -9,21 +8,16 @@ import {
   Upload,
 } from "lucide-react";
 import { useState } from "react";
-import type { BundleSummary, CaseSummary } from "../types";
+import type { CaseSummary } from "../types";
 import {
   formatCaseTimestamp,
   formatOverallStatusLabel,
   readinessBadgeClasses,
   safeNeutralTitle,
-  standardizeDistrictName,
 } from "../utils/display";
 
 interface CasesViewProps {
-  bundles: BundleSummary[];
   savedCases: CaseSummary[];
-  useCachedRun: boolean;
-  onToggleCachedRun: (val: boolean) => void;
-  onOpenBundle: (bundleId: string) => void;
   onOpenSavedCase: (caseId: string) => void;
   onDeleteSavedCase: (caseId: string) => void;
   onOpenUpload: () => void;
@@ -57,11 +51,7 @@ const HERO_HOLDERS = [
 ];
 
 export function CasesView({
-  bundles,
   savedCases,
-  useCachedRun,
-  onToggleCachedRun,
-  onOpenBundle,
   onOpenSavedCase,
   onDeleteSavedCase,
   onOpenUpload,
@@ -160,73 +150,8 @@ export function CasesView({
         </div>
       )}
 
-      {/* Responsive 4-Card Case Record Sets Grid (Zero Horizontal Clipping) */}
-      <section className="mt-12">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-[24px] font-medium tracking-tight text-[#292524]">
-              Case Record Sets
-            </h2>
-            <p className="text-sm text-[#78716C]">
-              Select a multi-document Tamil Nadu bundle to run blindly through all 5 agents.
-            </p>
-          </div>
-
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#E7E5E4] bg-white px-3.5 py-1.5 text-xs font-medium text-[#78716C] shadow-sm">
-            <input
-              type="checkbox"
-              checked={useCachedRun}
-              onChange={(e) => onToggleCachedRun(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[#292524]"
-            />
-            <span>Use cached run (fast demo)</span>
-          </label>
-        </div>
-
-        <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {bundles.map((bundle) => {
-            const loc = bundle.jurisdiction
-              ? standardizeDistrictName(
-                  `${bundle.jurisdiction.taluk}, ${bundle.jurisdiction.district}`
-                )
-              : "Tamil Nadu";
-            return (
-              <button
-                key={bundle.bundle_id}
-                type="button"
-                onClick={() => onOpenBundle(bundle.bundle_id)}
-                className="group flex h-[160px] flex-col justify-between rounded-3xl border border-[#E7E5E4] bg-white p-5 text-left shadow-soft transition-all duration-150 hover:-translate-y-0.5 hover:border-[#FFB7B2]"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="truncate text-[13px] font-medium text-[#78716C]">
-                      {loc}
-                    </p>
-                    <p className="text-[12px] text-[#78716C] tabular-nums whitespace-nowrap">
-                      {bundle.document_count} documents
-                    </p>
-                  </div>
-                  <span className="shrink-0 whitespace-nowrap rounded-full border border-[#E7E5E4] bg-[#F6F4EE] px-2.5 py-0.5 text-[11px] font-medium text-[#292524]">
-                    EN / TA
-                  </span>
-                </div>
-
-                <div className="flex items-end justify-between gap-2">
-                  <span className="text-[18px] font-semibold leading-snug text-[#292524] transition-colors group-hover:text-[#92400E]">
-                    {bundle.display_name}
-                  </span>
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#F6F4EE] text-[#292524] transition-colors group-hover:bg-[#FFB7B2]">
-                    <ArrowRight className="h-4 w-4" />
-                  </span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
       {/* Saved Cases List */}
-      <section className="mt-12">
+      <section className="mt-10">
         <h2 className="text-[24px] font-medium tracking-tight text-[#292524]">
           Saved Workspace Cases
         </h2>
@@ -236,7 +161,7 @@ export function CasesView({
 
         {savedCases.length === 0 ? (
           <div className="mt-4 rounded-2xl border border-dashed border-[#D6D3D1] bg-[#F6F4EE]/50 px-6 py-8 text-center text-sm text-[#78716C]">
-            No saved cases yet. Open a Case Record Set above or click <strong>Upload Family Papers</strong>.
+            No saved cases yet. Click <strong>Upload Family Papers</strong> above to begin.
           </div>
         ) : (
           <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
