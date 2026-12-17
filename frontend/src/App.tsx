@@ -11,6 +11,7 @@ import {
 import { CasesView } from "./components/CasesView";
 import { DocumentLockerView } from "./components/DocumentLockerView";
 import { FloatingNav } from "./components/FloatingNav";
+import { LineageMatrixView } from "./components/LineageMatrixView";
 import { PipelineProgressOverlay } from "./components/PipelineProgressOverlay";
 import { UploadModal } from "./components/UploadModal";
 import type { BundleSummary, CaseDetail, CaseSummary, ViewTab } from "./types";
@@ -193,11 +194,21 @@ export default function App() {
         <DocumentLockerView activeCase={activeCase} />
       )}
 
-      {activeTab !== "cases" && activeTab !== "locker" && activeCase && (
+      {activeTab === "lineage" && activeCase && (
+        <LineageMatrixView
+          activeCase={activeCase}
+          onCaseUpdated={(updated) => {
+            setActiveCase(updated);
+            void refreshLists();
+          }}
+        />
+      )}
+
+      {activeTab === "readiness" && activeCase && (
         <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
           <div className="rounded-3xl border border-[#E7E5E4] bg-white p-8 shadow-soft">
             <p className="text-sm text-[#78716C]">
-              Loaded case {activeCase.case_id} ({activeCase.documents.length} documents) — workspace view `{activeTab}` ready for integration.
+              Loaded case {activeCase.case_id} ({activeCase.documents.length} documents) — Cure & Readiness view coming next.
             </p>
           </div>
         </main>
