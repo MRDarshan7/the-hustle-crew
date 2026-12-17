@@ -1,21 +1,32 @@
-# Landtitle AI — Tangled Land Records & Temenos Collateral Pre-Processor
+# Landtitle AI — Tangled Land Record Unifier & Title Readiness Assistant
 
-> **K! Hacks 4.0 (Round 2) — Problem Statement 1: Tangled Land Records**  
-> Integrated as a collateral pre-processor for **Temenos Transact / Origination Collateral Management**.
+> **K! Hacks 4.0 (Round 2) — Problem Statement 1: Tangled Land Records**
 
 ## Overview
 
-Landtitle AI ingests multi-document Tamil Nadu land record bundles (Sale Deeds, Taluk Patta/Chitta, handwritten VAO Adangal notes, Sub-Registrar Encumbrance Certificates, and FMB boundary sketches), detects cross-silo legal and geometric title discrepancies, tracks curative actions, and emits a camelCase **Temenos Collateral Bridge** payload.
+**Landtitle AI** helps families, buyers, revenue applicants, and legal counsel untangle multi-generational Tamil Nadu land records held across four fragmented sources and assess readiness for **Fair Sale**, **Proper Inheritance**, and **Bank Pledge**.
 
-### Current Status: Phase 1 (Core FastAPI Backend Scaffold)
-- **Read-only Contracts & Synthetic Bundles:** Located under `data/schemas/`, `data/bundles/`, and `data/raw_references/`.
-- **Backend Scaffold (`backend/app/`):**
-  - `config.py`: `pydantic-settings` configuration reading `.env` (no `GEMINI_API_KEY` required at startup).
-  - `schemas.py`: Native Pydantic v2 models (`Optional[...]`, enums) compatible with `google-genai` `response_schema`, plus camelCase Temenos Collateral Bridge models.
-  - `db.py`: SQLite schema and CRUD helpers (`cases`, `document_extractions` with SHA-256 content cache, `audit_results`, `cure_events`).
-  - `main.py`: FastAPI app with lifespan SQLite initialization, CORS (`http://localhost:5173`), and read-only `/static/bundles/` mount.
-  - `routers/cases.py`: Phase 1 REST endpoints for health, bundle discovery, case lifecycle, extraction cache inspection, audit snapshots, and cure events.
-  - `agents/interfaces.py`: Typed abstract/stub interfaces for Agents 1–5 (live Gemini execution wired in Phase 2).
+### Core Capabilities (PS1 Alignment)
+- **Plain-Language EN/TA Family Reader:** Translates dense, faded, handwritten, and bilingual (Tamil & English) land papers into clear summaries for family members and heirs.
+- **4-Holder Document Unification:** Consolidates documents across all four institutional and family holders:
+  1. `Village Accountant` (VAO Adangal / Chitta notes & kist remarks)
+  2. `Taluk Office` (Computerized Patta/Chitta, FMB Sketches, Survey Correlation)
+  3. `Document Writer / Sub-Registrar` (Mother Sale Deeds, Encumbrance Certificates, GPAs)
+  4. `Family / Lawyer` (Unregistered Koorchits, private sale memos, death records, moneylender notices, lawyer/civil suit notices)
+- **Cross-Register Comparison Matrix:** Compares owner names, survey/resurvey numbers, extents (acres/hectares), N/S/E/W boundaries, and encumbrance/mutation notes side by side.
+- **Hand-to-Hand & Deceased-Parent Lineage Tracking:** Traces registered conveyances, informal oral/koorchit splits, unmutated deceased-pattadar gaps, GPAs, and disputed claims.
+- **Absent Co-Heir Discussion & Participation Tracking:** Tracks resident, domestic-absent, overseas-absent, and omitted branch heirs (`NOT_CONTACTED`, `BRIEF_SHARED`, `QUESTIONS_RAISED`, `CONSENTED`, `OBJECTION_RAISED`).
+- **3-Pillar Title Readiness & Informal-Credit Risk Flags:** Evaluates **Fair Sale**, **Proper Inheritance**, and **Bank Pledge** readiness alongside dispute/delay risk and informal-credit exposure.
+- **Revenue Authority & Civil Court Escalation Boundary:** Landtitle AI drafts structured briefs, checklists, and escalation dossiers to prepare cases for Tahsildars, Taluk Surveyors, and Civil Courts—it **does not adjudicate ownership** or replace statutory authorities.
+
+### Current Status: Phase 1.5 (Core FastAPI Backend Scaffold)
+- `backend/app/config.py`: `pydantic-settings` configuration reading `.env` (no `GEMINI_API_KEY` required at startup).
+- `backend/app/privacy.py`: Neutral document alias and display-label masking (`document_01.pdf`, etc.) to prevent filename/folder leakage in prompts and UI listings.
+- `backend/app/schemas.py`: Native Pydantic v2 models (`Optional[...]`, enums) compatible with `google-genai` `response_schema`, covering 4-holder silos, register comparison matrix, title lineage, co-heir tracking, 12 discrepancy categories, 3-pillar readiness assessment, and escalation artifacts.
+- `backend/app/db.py`: SQLite persistence (`cases`, `extraction_cache`, `case_documents`, `co_heir_records`, `cure_events`, `audit_results`, `readiness_assessments`, `case_artifacts`).
+- `backend/app/main.py`: FastAPI app with lifespan DB initialization, CORS (`http://localhost:5173`), `/api/health` + `/health`, and read-only `/static/bundles/` mount.
+- `backend/app/routers/cases.py`: REST endpoints for bundles, case CRUD, multi-file upload, register matrix, co-heir tracking, cure logging, readiness assessment, and petition drafts (`POST /api/cases/{case_id}/run` returns HTTP `501` pending Phase 2 live agent wiring).
+- `backend/app/agents/interfaces.py`: Typed Protocols and Phase 1.5 stubs for the 5 agents (`DocumentExtractionAgent`, `TitleLineageAgent`, `DiscrepancyAuditorAgent`, `TitleCureAndConsensusAgent`, `ReadinessScorerAgent`).
 
 ## Local Setup (Windows / Python 3.11)
 
@@ -32,12 +43,14 @@ Copy-Item backend\.env.example backend\.env
 py -m uvicorn backend.app.main:app --reload --port 8000
 ```
 
-## API Docs & Static Bundles
+## API Docs & Key Endpoints
 
 Once running on port `8000`:
 - Swagger UI: `http://localhost:8000/docs`
-- Health check: `http://localhost:8000/health`
-- Static bundle artifacts: `http://localhost:8000/static/bundles/<bundle_id>/<filename>`
+- Health check: `http://localhost:8000/api/health` (alias: `/health`)
+- Case bundles: `GET /api/bundles` & `GET /api/bundles/{bundle_id}`
+- Cases & upload: `GET/POST /api/cases`, `POST /api/cases/upload`, `GET/DELETE /api/cases/{case_id}`
+- Analysis & tracking: `/audit`, `/register-matrix`, `/co-heirs`, `/cures`, `/readiness`, `/petitions/{petition_type}`
 
 ## Team Members
 - Team Lead Tarun's Github: https://github.com/taruntechbs-code
@@ -47,4 +60,3 @@ Once running on port `8000`:
 - Member 2 Sri Hershini P's Github: https://github.com/srihershini
 
 - Member 3 Harini P's Github: https://github.com/harini2007-mks
-

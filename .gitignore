@@ -23,6 +23,8 @@ env/
 *.db-wal
 *.sqlite
 *.sqlite3
+uploads/
+backend/uploads/
 
 # Frontend (future phases)
 node_modules/
