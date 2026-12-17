@@ -1,174 +1,174 @@
-"""Typed abstract contracts for Landtitle AI Agents 1-5.
+"""Typed Protocol contracts and Phase 1.5 stubs for Landtitle AI Agents 1-5.
 
-Phase 1 defines the interfaces and data contracts only. Live Gemini multimodal
-extraction and multi-agent orchestration will be implemented in Phase 2.
+Phase 2 will wire live `google-genai` multimodal extraction and reasoning
+behind these five Protocols.
 """
 
-from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Protocol, Tuple, runtime_checkable
 
 from ..schemas import (
     AuditResultPayload,
     CanonicalProperty,
+    CaseArtifactRecord,
+    CaseFinancialContext,
     CureEventRecord,
     DiscrepancyItem,
     DocumentType,
+    FamilyDocumentSummary,
     GeminiLandDocumentExtraction,
-    LegalHeir,
-    LoanApplicationContext,
-    NormalizedSiloBundle,
+    LegalHeirRecord,
+    RegisterComparisonMatrix,
+    SiloCompleteness,
     TitleLineageGraph,
+    TitleReadinessAssessment,
 )
 
 
 class Phase2NotImplementedError(NotImplementedError):
-    """Raised when a Phase 1 stub agent is invoked before Phase 2 wiring."""
+    """Raised when a Phase 1.5 stub agent is invoked before Phase 2 wiring."""
 
 
-class DocumentExtractionAgent(ABC):
-    """Agent 1: Multimodal Tamil/English land document extraction via Gemini."""
+@runtime_checkable
+class DocumentExtractionAgent(Protocol):
+    """Agent 1: Multimodal EN/TA land document extraction + plain-language family reader."""
 
-    @abstractmethod
-    async def extract(
+    async def extract_and_summarize(
         self,
         file_path: Path,
-        source_file: str,
+        neutral_alias: str,
         hint_document_type: Optional[DocumentType] = None,
-    ) -> GeminiLandDocumentExtraction:
-        """Parse a PDF or image artifact into GeminiLandDocumentExtraction."""
-        raise NotImplementedError
+    ) -> Tuple[GeminiLandDocumentExtraction, FamilyDocumentSummary]:
+        ...
 
 
-class SiloNormalizationAgent(ABC):
-    """Agent 2: Institutional silo normalization and Tamil/English entity resolution."""
+@runtime_checkable
+class TitleLineageAgent(Protocol):
+    """Agent 2: 4-holder silo unification, comparison matrix & hand-to-hand lineage graph."""
 
-    @abstractmethod
-    async def normalize(
+    async def build_lineage_and_matrix(
         self,
         case_id: str,
         extractions: List[GeminiLandDocumentExtraction],
-    ) -> NormalizedSiloBundle:
-        """Group extractions by institutional silo and cluster name/survey variants."""
-        raise NotImplementedError
+        legal_heirs: Optional[List[LegalHeirRecord]] = None,
+    ) -> Tuple[List[SiloCompleteness], RegisterComparisonMatrix, TitleLineageGraph]:
+        ...
 
 
-class TitleLineageAgent(ABC):
-    """Agent 3: Chronological chain-of-title and legal-heir consent graph builder."""
+@runtime_checkable
+class DiscrepancyAuditorAgent(Protocol):
+    """Agent 3: 12-category discrepancy audit & Revenue/Court resolution track classifier."""
 
-    @abstractmethod
-    async def build_lineage(
+    async def audit_discrepancies(
         self,
         case_id: str,
-        silo_bundle: NormalizedSiloBundle,
-        legal_heirs: Optional[List[LegalHeir]] = None,
-    ) -> TitleLineageGraph:
-        """Construct title lineage nodes/edges and identify missing chain links."""
-        raise NotImplementedError
-
-
-class DiscrepancyAuditorAgent(ABC):
-    """Agent 4: Cross-silo discrepancy & Madras High Court pattern auditor."""
-
-    @abstractmethod
-    async def audit(
-        self,
-        case_id: str,
-        silo_bundle: NormalizedSiloBundle,
+        matrix: RegisterComparisonMatrix,
         lineage_graph: TitleLineageGraph,
         reference_patterns: Optional[List[str]] = None,
     ) -> List[DiscrepancyItem]:
-        """Detect discrepancies across the 7 canonical land-record categories."""
-        raise NotImplementedError
+        ...
 
 
-class TemenosBridgeSynthesizerAgent(ABC):
-    """Agent 5: Bankability scorer, cure planner, and Temenos Bridge synthesizer."""
+@runtime_checkable
+class TitleCureAndConsensusAgent(Protocol):
+    """Agent 4: Cure planner, co-heir discussion briefs, and Tahsildar/Civil Court dossiers."""
 
-    @abstractmethod
-    async def synthesize(
+    async def plan_cures_and_draft_artifacts(
         self,
         case_id: str,
-        loan_context: Optional[LoanApplicationContext],
-        canonical_property: Optional[CanonicalProperty],
-        silo_bundle: NormalizedSiloBundle,
-        lineage_graph: TitleLineageGraph,
-        discrepancies: List[DiscrepancyItem],
+        audit_payload: AuditResultPayload,
+        co_heirs: List[LegalHeirRecord],
         cure_events: Optional[List[CureEventRecord]] = None,
-    ) -> AuditResultPayload:
-        """Produce full audit result and camelCase Temenos Collateral Bridge JSON."""
-        raise NotImplementedError
+    ) -> List[CaseArtifactRecord]:
+        ...
 
 
-class StubDocumentExtractionAgent(DocumentExtractionAgent):
-    """Phase 1 placeholder for Agent 1 (no mocked LLM outputs)."""
+@runtime_checkable
+class ReadinessScorerAgent(Protocol):
+    """Agent 5: 3-pillar Title Readiness scorer (Fair Sale, Inheritance, Bank Pledge)."""
 
-    async def extract(
+    async def score_readiness(
+        self,
+        case_id: str,
+        financial_context: Optional[CaseFinancialContext],
+        canonical_property: Optional[CanonicalProperty],
+        audit_payload: AuditResultPayload,
+        co_heirs: List[LegalHeirRecord],
+        cure_events: Optional[List[CureEventRecord]] = None,
+    ) -> TitleReadinessAssessment:
+        ...
+
+
+class StubDocumentExtractionAgent:
+    """Phase 1.5 placeholder for Agent 1 (no mocked LLM outputs)."""
+
+    async def extract_and_summarize(
         self,
         file_path: Path,
-        source_file: str,
+        neutral_alias: str,
         hint_document_type: Optional[DocumentType] = None,
-    ) -> GeminiLandDocumentExtraction:
+    ) -> Tuple[GeminiLandDocumentExtraction, FamilyDocumentSummary]:
         raise Phase2NotImplementedError(
-            "Agent 1 (DocumentExtractionAgent) will be wired to google-genai in Phase 2."
+            "DocumentExtractionAgent will be wired to google-genai in Phase 2."
         )
 
 
-class StubSiloNormalizationAgent(SiloNormalizationAgent):
-    """Phase 1 placeholder for Agent 2."""
+class StubTitleLineageAgent:
+    """Phase 1.5 placeholder for Agent 2."""
 
-    async def normalize(
+    async def build_lineage_and_matrix(
         self,
         case_id: str,
         extractions: List[GeminiLandDocumentExtraction],
-    ) -> NormalizedSiloBundle:
+        legal_heirs: Optional[List[LegalHeirRecord]] = None,
+    ) -> Tuple[List[SiloCompleteness], RegisterComparisonMatrix, TitleLineageGraph]:
         raise Phase2NotImplementedError(
-            "Agent 2 (SiloNormalizationAgent) will be implemented in Phase 2."
+            "TitleLineageAgent will be implemented in Phase 2."
         )
 
 
-class StubTitleLineageAgent(TitleLineageAgent):
-    """Phase 1 placeholder for Agent 3."""
+class StubDiscrepancyAuditorAgent:
+    """Phase 1.5 placeholder for Agent 3."""
 
-    async def build_lineage(
+    async def audit_discrepancies(
         self,
         case_id: str,
-        silo_bundle: NormalizedSiloBundle,
-        legal_heirs: Optional[List[LegalHeir]] = None,
-    ) -> TitleLineageGraph:
-        raise Phase2NotImplementedError(
-            "Agent 3 (TitleLineageAgent) will be implemented in Phase 2."
-        )
-
-
-class StubDiscrepancyAuditorAgent(DiscrepancyAuditorAgent):
-    """Phase 1 placeholder for Agent 4."""
-
-    async def audit(
-        self,
-        case_id: str,
-        silo_bundle: NormalizedSiloBundle,
+        matrix: RegisterComparisonMatrix,
         lineage_graph: TitleLineageGraph,
         reference_patterns: Optional[List[str]] = None,
     ) -> List[DiscrepancyItem]:
         raise Phase2NotImplementedError(
-            "Agent 4 (DiscrepancyAuditorAgent) will be implemented in Phase 2."
+            "DiscrepancyAuditorAgent will be implemented in Phase 2."
         )
 
 
-class StubTemenosBridgeSynthesizerAgent(TemenosBridgeSynthesizerAgent):
-    """Phase 1 placeholder for Agent 5."""
+class StubTitleCureAndConsensusAgent:
+    """Phase 1.5 placeholder for Agent 4."""
 
-    async def synthesize(
+    async def plan_cures_and_draft_artifacts(
         self,
         case_id: str,
-        loan_context: Optional[LoanApplicationContext],
-        canonical_property: Optional[CanonicalProperty],
-        silo_bundle: NormalizedSiloBundle,
-        lineage_graph: TitleLineageGraph,
-        discrepancies: List[DiscrepancyItem],
+        audit_payload: AuditResultPayload,
+        co_heirs: List[LegalHeirRecord],
         cure_events: Optional[List[CureEventRecord]] = None,
-    ) -> AuditResultPayload:
+    ) -> List[CaseArtifactRecord]:
         raise Phase2NotImplementedError(
-            "Agent 5 (TemenosBridgeSynthesizerAgent) will be implemented in Phase 2."
+            "TitleCureAndConsensusAgent will be implemented in Phase 2."
+        )
+
+
+class StubReadinessScorerAgent:
+    """Phase 1.5 placeholder for Agent 5."""
+
+    async def score_readiness(
+        self,
+        case_id: str,
+        financial_context: Optional[CaseFinancialContext],
+        canonical_property: Optional[CanonicalProperty],
+        audit_payload: AuditResultPayload,
+        co_heirs: List[LegalHeirRecord],
+        cure_events: Optional[List[CureEventRecord]] = None,
+    ) -> TitleReadinessAssessment:
+        raise Phase2NotImplementedError(
+            "ReadinessScorerAgent will be implemented in Phase 2."
         )

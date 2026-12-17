@@ -1,7 +1,7 @@
 """Application configuration loaded via pydantic-settings and .env.
 
-No API key is required at startup in Phase 1; live Gemini agent execution
-will be wired in Phase 2.
+No API key is required at startup; live Gemini agent execution will be wired
+in Phase 2.
 """
 
 from functools import lru_cache
@@ -24,8 +24,8 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    APP_NAME: str = "Landtitle AI — Collateral Pre-Processor"
-    APP_VERSION: str = "0.1.0"
+    APP_NAME: str = "Landtitle AI"
+    APP_VERSION: str = "0.1.5"
     APP_ENV: str = "development"
 
     CORS_ORIGINS: List[str] = [
@@ -34,11 +34,12 @@ class Settings(BaseSettings):
     ]
 
     DATABASE_PATH: str = "backend/landtitle.db"
+    UPLOADS_DIR: str = "backend/uploads"
     BUNDLES_DIR: str = "data/bundles"
     RAW_REFERENCES_DIR: str = "data/raw_references"
     SCHEMAS_DIR: str = "data/schemas"
 
-    # Optional in Phase 1; required only when Phase 2 live Gemini pipeline runs.
+    # Optional in Phase 1.5; required only when Phase 2 live Gemini pipeline runs.
     GEMINI_API_KEY: Optional[str] = None
     GEMINI_MODEL: str = "gemini-2.5-flash"
 
@@ -49,6 +50,10 @@ class Settings(BaseSettings):
     @property
     def resolved_database_path(self) -> Path:
         return self._resolve_path(self.DATABASE_PATH)
+
+    @property
+    def resolved_uploads_dir(self) -> Path:
+        return self._resolve_path(self.UPLOADS_DIR)
 
     @property
     def resolved_bundles_dir(self) -> Path:
