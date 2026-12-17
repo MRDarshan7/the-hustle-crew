@@ -60,16 +60,18 @@ Tasks:
    - `advocate_court_dossier`: Structured Legal & Authority Escalation Dossier summarizing chain gaps, uncancelled encumbrances/GPAs, unregistered memos, informal credit demands, and pending suits/inquiries for an Advocate or Civil Court."""
 
 
-def _load_reference_snippets(settings: Settings, max_chars: int = 4500) -> str:
+def _load_reference_snippets(settings: Settings, max_chars: int = 1600) -> str:
     ref_dir = settings.resolved_raw_references_dir
     if not ref_dir.is_dir():
         return ""
     chunks: List[str] = []
     for pattern_file in sorted((ref_dir / "court_dispute_patterns").glob("pattern_*.md")):
-        chunks.append(f"### {pattern_file.name}\n{pattern_file.read_text(encoding='utf-8')}")
-    portal_summary = ref_dir / "tn_portal_reference_summary.md"
-    if portal_summary.is_file():
-        chunks.append(f"### {portal_summary.name}\n{portal_summary.read_text(encoding='utf-8')}")
+        lines = [
+            ln.strip()
+            for ln in pattern_file.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.startswith(">")
+        ]
+        chunks.append(f"### {pattern_file.name}\n" + "\n".join(lines[:10]))
     combined = "\n\n".join(chunks)
     return combined[:max_chars]
 
@@ -98,13 +100,31 @@ class CurePlannerAndDrafter:
         prompt_obj = {
             "case_id": case_id,
             "jurisdiction": jurisdiction or {},
-            "discrepancies": [d.model_dump(mode="json") for d in audit_payload.discrepancies],
-            "silo_completeness": [s.model_dump(mode="json") for s in audit_payload.silo_completeness],
-            "co_heirs": [h.model_dump(mode="json") for h in co_heirs],
-            "recorded_cures": [c.model_dump(mode="json") for c in (cure_events or [])],
+            "discrepancies": [
+                {
+                    "id": d.discrepancy_id,
+                    "category": d.category.value,
+                    "severity": d.severity.value,
+                    "track": d.resolution_track.value,
+                    "summary": d.summary,
+                    "sources": d.conflicting_sources,
+                    "remediation": d.remediation_action,
+                }
+                for d in audit_payload.discrepancies
+            ],
+            "co_heirs": [
+                {
+                    "name": h.name,
+                    "relationship": h.relationship,
+                    "status": h.status.value,
+                    "consent_obtained": h.consent_obtained,
+                }
+                for h in co_heirs
+            ],
+            "recorded_cures": [c.cure_id for c in (cure_events or [])],
             "tn_legal_references": references,
         }
-        prompt = json.dumps(prompt_obj, ensure_ascii=False, indent=2)
+        prompt = json.dumps(prompt_obj, ensure_ascii=False)
 
         output = await self.router.generate_text_structured(
             prompt=prompt,

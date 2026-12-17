@@ -521,14 +521,23 @@ class CrossRegisterDiscrepancyAuditor:
 
         prompt_payload = {
             "case_id": case_id,
-            "extractions": [e.model_dump(mode="json") for e in extractions],
-            "display_labels": display_labels or {},
-            "lineage_graph": lineage_graph.model_dump(mode="json"),
-            "spelling_clusters": [c.model_dump(mode="json") for c in (spelling_clusters or [])],
-            "deterministic_findings": [d.model_dump(mode="json") for d in det.discrepancies],
+            "extractions": [
+                e.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+                for e in extractions
+            ],
+            "lineage_graph": lineage_graph.model_dump(
+                mode="json", exclude_none=True, exclude_defaults=True
+            ),
+            "spelling_clusters": [
+                c.model_dump(mode="json") for c in (spelling_clusters or [])
+            ],
+            "deterministic_findings": [
+                d.model_dump(mode="json", exclude_none=True)
+                for d in det.discrepancies
+            ],
             "kist_notes": det.kist_notes,
         }
-        prompt = json.dumps(prompt_payload, ensure_ascii=False, indent=2)
+        prompt = json.dumps(prompt_payload, ensure_ascii=False, separators=(",", ":"))
 
         llm_out = await self.router.generate_text_structured(
             prompt=prompt,

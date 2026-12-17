@@ -117,12 +117,15 @@ class TitleLineageBuilder:
         extractions: List[GeminiLandDocumentExtraction],
     ) -> Tuple[TitleLineageGraph, List[SpellingCluster]]:
         """Build chronological title lineage graph, years_unmutated, and co-heir records."""
-        neutral_payload = [ext.model_dump(mode="json") for ext in extractions]
+        neutral_payload = [
+            ext.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+            for ext in extractions
+        ]
         prompt = (
             f"Case Reference: {case_id}\n"
             f"Assessment Year: {CURRENT_ASSESSMENT_YEAR}\n\n"
             "Neutralized Document Extractions:\n"
-            f"{json.dumps(neutral_payload, ensure_ascii=False, indent=2)}"
+            f"{json.dumps(neutral_payload, ensure_ascii=False, separators=(',', ':'))}"
         )
 
         synthesized = await self.router.generate_text_structured(

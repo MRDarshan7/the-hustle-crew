@@ -80,6 +80,18 @@ def _classify_cooldown_seconds(exc: Exception) -> float:
     return COOLDOWN_TRANSIENT_SECONDS
 
 
+def _compact_schema(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {
+            k: _compact_schema(v)
+            for k, v in obj.items()
+            if k not in ("title", "description")
+        }
+    if isinstance(obj, list):
+        return [_compact_schema(item) for item in obj]
+    return obj
+
+
 def _extract_json_object(raw_text: str) -> str:
     stripped = raw_text.strip()
     fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", stripped, flags=re.DOTALL)
@@ -252,7 +264,11 @@ class LLMRouter:
         system_instruction: Optional[str] = None,
         temperature: float = 0.0,
     ) -> T:
-        schema_json = json.dumps(model_cls.model_json_schema(), ensure_ascii=False)
+        schema_json = json.dumps(
+            _compact_schema(model_cls.model_json_schema()),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
         sys_prompt = (
             f"{system_instruction or 'You are a precise legal and land-record analysis assistant.'}\n\n"
             "Return ONLY a valid JSON object strictly matching this JSON Schema:\n"
@@ -263,28 +279,37 @@ class LLMRouter:
             {"role": "user", "content": prompt},
         ]
 
-        def _post_chat(msgs: List[Dict[str, str]]) -> str:
-            payload = {
+        def _post_chat(msgs: List[Dict[str, str]], use_json_format: bool = True) -> str:
+            payload: Dict[str, Any] = {
                 "model": model_name,
                 "messages": msgs,
-                "response_format": {"type": "json_object"},
                 "temperature": temperature,
+                "max_tokens": 3500,
             }
+            if use_json_format:
+                payload["response_format"] = {"type": "json_object"}
             headers = {"Authorization": f"Bearer {slot.api_key}"}
-            if self._external_http_client is not None:
-                resp = self._external_http_client.post(
-                    GROQ_CHAT_COMPLETIONS_URL,
-                    headers=headers,
-                    json=payload,
-                    timeout=60.0,
-                )
-            else:
-                with httpx.Client(timeout=60.0) as http:
-                    resp = http.post(
+
+            def _send(body: Dict[str, Any]) -> httpx.Response:
+                if self._external_http_client is not None:
+                    return self._external_http_client.post(
                         GROQ_CHAT_COMPLETIONS_URL,
                         headers=headers,
-                        json=payload,
+                        json=body,
+                        timeout=60.0,
                     )
+                with httpx.Client(timeout=60.0) as http:
+                    return http.post(
+                        GROQ_CHAT_COMPLETIONS_URL,
+                        headers=headers,
+                        json=body,
+                    )
+
+            resp = _send(payload)
+            if resp.status_code == 400 and use_json_format and "json_validate_failed" in resp.text:
+                # Reasoning models on Groq can emit reasoning tokens before JSON; retry without json_object lock
+                fallback_payload = {k: v for k, v in payload.items() if k != "response_format"}
+                resp = _send(fallback_payload)
             resp.raise_for_status()
             data = resp.json()
             return data["choices"][0]["message"]["content"]
@@ -365,7 +390,9 @@ class LLMRouter:
                 return result
             except Exception as exc:
                 self._mark_cooldown(slot, exc)
-                errors.append(f"{slot.masked_label}: {type(exc).__name__}")
+                status_info = getattr(getattr(exc, "response", None), "status_code", None)
+                err_tag = f"{type(exc).__name__}({status_info})" if status_info else type(exc).__name__
+                errors.append(f"{slot.masked_label}: {err_tag}")
 
         raise LLMQuotaExhaustedError(
             "All Gemini API keys are exhausted or on cooldown for multimodal extraction"
@@ -418,7 +445,9 @@ class LLMRouter:
                 return result
             except Exception as exc:
                 self._mark_cooldown(slot, exc)
-                errors.append(f"{slot.masked_label}: {type(exc).__name__}")
+                status_info = getattr(getattr(exc, "response", None), "status_code", None)
+                err_tag = f"{type(exc).__name__}({status_info})" if status_info else type(exc).__name__
+                errors.append(f"{slot.masked_label}: {err_tag}")
 
         # 2. Fail over to Groq keys
         for _ in range(len(self._groq_slots)):
@@ -449,7 +478,9 @@ class LLMRouter:
                 return result
             except Exception as exc:
                 self._mark_cooldown(slot, exc)
-                errors.append(f"{slot.masked_label}: {type(exc).__name__}")
+                status_info = getattr(getattr(exc, "response", None), "status_code", None)
+                err_tag = f"{type(exc).__name__}({status_info})" if status_info else type(exc).__name__
+                errors.append(f"{slot.masked_label}: {err_tag}")
 
         raise LLMQuotaExhaustedError(
             "All Gemini and Groq API keys are missing, cooled down, or exhausted"
