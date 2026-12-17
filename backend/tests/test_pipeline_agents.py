@@ -1327,3 +1327,182 @@ def test_from_bundle_reuse_existing_avoids_duplicate_cases(
         assert len(client.get("/api/cases").json()) == 1
 
     get_settings.cache_clear()
+
+
+def test_upload_order_filename_independent_content_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from backend.app.agents.cure_planner import CurePlanningOutput, DraftedArtifactItem
+    from backend.app.agents.discrepancy_auditor import AuditSynthesisOutput
+    from backend.app.agents.lineage_graph import ExtractedHeirCandidate, LineageSynthesisOutput
+    from backend.app.agents.orchestrator import PipelineOrchestrator
+    from backend.app.agents.silo_extractor import DocumentExtractionBundle
+    from backend.app.schemas import FamilyDocumentSummary, RegisterComparisonRow, SiloType
+
+    db_file = tmp_path / "order_independent_cache.db"
+    uploads_dir = tmp_path / "uploads"
+    monkeypatch.setenv("DATABASE_PATH", str(db_file))
+    monkeypatch.setenv("UPLOADS_DIR", str(uploads_dir))
+    monkeypatch.setenv("OPENROUTER_ENABLED", "false")
+    monkeypatch.setenv("GEMINI_FLASH_MODEL", "gemini-3.5-flash-lite")
+    get_settings.cache_clear()
+
+    bytes_a = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+    bytes_b = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x02\x00\x00\x00\x02\x08\x02\x00\x00\x00\xfd\xd4\x9as"
+    bytes_b_modified = bytes_b[:-1] + b"\x00"
+
+    mm_calls = [0]
+
+    class _StubRouter:
+        last_key_slot = "gemini:key#1"
+        last_model_used = "gemini-3.5-flash-lite"
+        stage_trace = {"agent1": {"provider": "gemini", "key_slot": "gemini:key#1", "model": "gemini-3.5-flash-lite"}}
+
+        def generate_multimodal_structured_sync(self, **kwargs):
+            mm_calls[0] += 1
+            prompt = kwargs.get("prompt", "")
+            src = "document_02.png" if "document_02.png" in prompt else "document_01.png"
+            return DocumentExtractionBundle(
+                extraction=GeminiLandDocumentExtraction(
+                    source_file=src,
+                    document_type=DocumentType.PATTA_CHITTA,
+                    language_detected=["ta", "en"],
+                    extracted_fields=ExtractedFields(
+                        patta_number="123",
+                        survey_numbers=["50/1"],
+                        extent=ExtractedExtent(acres=1.0),
+                        parties=[ExtractedParty(role="Pattadar", name="S. Anitha")],
+                    ),
+                ),
+                family_summary=FamilyDocumentSummary(
+                    document_purpose_en="Patta extract",
+                    document_purpose_ta="பட்டா நகல்",
+                    plain_summary_en="Recorded in S. Anitha's name.",
+                    plain_summary_ta="எஸ். அனிதா பெயரில் உள்ளது.",
+                ),
+            )
+
+        async def generate_text_structured(self, *, model_cls, **kwargs):
+            del kwargs
+            if model_cls is LineageSynthesisOutput:
+                return LineageSynthesisOutput(
+                    heirs=[
+                        ExtractedHeirCandidate(
+                            name="S. Anitha",
+                            relationship="Self",
+                            status=HeirStatus.SOLE_OWNER,
+                            consent_obtained=True,
+                        )
+                    ],
+                    patta_mutated=True,
+                )
+            if model_cls is AuditSynthesisOutput:
+                return AuditSynthesisOutput(
+                    register_rows=[
+                        RegisterComparisonRow(
+                            source_alias="document_01.png",
+                            display_label="Document 01",
+                            silo=SiloType.TALUK_OFFICE,
+                            document_type="PATTA_CHITTA",
+                            owner_name="S. Anitha",
+                            survey_number="50/1",
+                            extent_acres=1.0,
+                            is_consistent=True,
+                        ),
+                        RegisterComparisonRow(
+                            source_alias="document_02.png",
+                            display_label="Document 02",
+                            silo=SiloType.TALUK_OFFICE,
+                            document_type="PATTA_CHITTA",
+                            owner_name="S. Anitha",
+                            survey_number="50/1",
+                            extent_acres=1.0,
+                            is_consistent=True,
+                        ),
+                    ],
+                    discrepancies=[],
+                )
+            if model_cls is CurePlanningOutput:
+                return CurePlanningOutput(
+                    cure_actions=[],
+                    co_heir_brief_en="Clean.",
+                    co_heir_brief_ta="சுத்தமான பட்டா.",
+                    artifacts=[
+                        DraftedArtifactItem(
+                            artifact_type="tahsildar_mutation_petition",
+                            title="Petition",
+                            content_markdown="# Clean",
+                        )
+                    ],
+                )
+            raise AssertionError(model_cls)
+
+    app = create_app()
+    with TestClient(app) as client:
+        # Non-doc-only upload is rejected 400 cleanly without orphan DB rows
+        bad_up = client.post(
+            "/api/cases/upload",
+            files=[("files", ("notes.json", b"{}", "application/json"))],
+        )
+        assert bad_up.status_code == 400
+        assert len(client.get("/api/cases").json()) == 0
+
+        # Upload 1: Folder A prefix, order [A, B]
+        up1 = client.post(
+            "/api/cases/upload",
+            files=[
+                ("files", ("folder_alpha/sub/01_first.png", bytes_a, "image/png")),
+                ("files", ("folder_alpha/sub/02_second.png", bytes_b, "image/png")),
+            ],
+        )
+        assert up1.status_code == 201
+        cid1 = up1.json()["case_id"]
+        assert [d["filename"] for d in up1.json()["documents"]] == ["01_first.png", "02_second.png"]
+
+        orch = PipelineOrchestrator(settings=get_settings(), router=_StubRouter())  # type: ignore[arg-type]
+        asyncio.run(orch.run_case(cid1, use_cache=True, force_reextract=False))
+        assert mm_calls[0] == 2
+
+        # Upload 2: Different folder prefix, reversed order [B, A], renamed files + extra .json skipped
+        up2 = client.post(
+            "/api/cases/upload",
+            files=[
+                ("files", ("folder_beta/ground_truth.json", b"{}", "application/json")),
+                ("files", ("folder_beta/renamed_x.png", bytes_b, "image/png")),
+                ("files", ("folder_beta\\nested\\renamed_y.png", bytes_a, "image/png")),
+            ],
+        )
+        assert up2.status_code == 201
+        cid2 = up2.json()["case_id"]
+        assert len(up2.json()["documents"]) == 2
+        assert [d["filename"] for d in up2.json()["documents"]] == ["renamed_x.png", "renamed_y.png"]
+
+        hash1 = db.compute_doc_set_sha256([d["sha256"] for d in db.list_case_documents(db_file, cid1)])
+        hash2 = db.compute_doc_set_sha256([d["sha256"] for d in db.list_case_documents(db_file, cid2)])
+        assert hash1 == hash2
+
+        res2 = asyncio.run(orch.run_case(cid2, use_cache=True, force_reextract=False))
+        # Pipeline cache hit -> 0 additional multimodal calls!
+        assert mm_calls[0] == 2
+        assert res2["audit"].pipeline_mode == "CACHED_DOCSET"
+        assert res2["readiness"].title_readiness_score == 96
+
+        # Upload 3: Modify 1 byte in file B -> doc_set_sha256 misses cache -> live Agent 1 extraction
+        up3 = client.post(
+            "/api/cases/upload",
+            files=[
+                ("files", ("folder_gamma/01.png", bytes_a, "image/png")),
+                ("files", ("folder_gamma/02.png", bytes_b_modified, "image/png")),
+            ],
+        )
+        assert up3.status_code == 201
+        cid3 = up3.json()["case_id"]
+        hash3 = db.compute_doc_set_sha256([d["sha256"] for d in db.list_case_documents(db_file, cid3)])
+        assert hash3 != hash1
+
+        asyncio.run(orch.run_case(cid3, use_cache=True, force_reextract=False))
+        # bytes_a hits extraction_cache; bytes_b_modified triggers 1 fresh multimodal call -> total 3!
+        assert mm_calls[0] == 3
+
+    get_settings.cache_clear()

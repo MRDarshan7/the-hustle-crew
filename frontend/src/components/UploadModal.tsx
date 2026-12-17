@@ -1,11 +1,73 @@
-import { FileText, Plus, Trash2, UploadCloud, X } from "lucide-react";
-import { useRef, useState, type DragEvent, type FormEvent } from "react";
+import { FileText, FolderPlus, Plus, Trash2, UploadCloud, X } from "lucide-react";
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { ApiError, uploadCaseDocuments } from "../api";
 
 interface UploadModalProps {
   open: boolean;
   onClose: () => void;
-  onUploadCreated: (caseId: string) => void;
+  onUploadCreated: (caseId: string, useCache: boolean) => void;
+}
+
+const SUPPORTED_DOC_RE = /\.(pdf|png|jpe?g|webp|tiff?)$/i;
+
+function baseFileName(name: string): string {
+  const parts = name.replace(/\\/g, "/").split("/");
+  return parts[parts.length - 1] || name;
+}
+
+async function readAllDirectoryEntries(
+  dirEntry: FileSystemDirectoryEntry
+): Promise<FileSystemEntry[]> {
+  const reader = dirEntry.createReader();
+  const entries: FileSystemEntry[] = [];
+  while (true) {
+    const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => {
+      reader.readEntries(resolve, reject);
+    });
+    if (!batch || batch.length === 0) break;
+    entries.push(...batch);
+  }
+  return entries;
+}
+
+async function traverseEntry(entry: FileSystemEntry): Promise<File[]> {
+  if (entry.isFile) {
+    const fileEntry = entry as FileSystemFileEntry;
+    return new Promise<File[]>((resolve) => {
+      fileEntry.file(
+        (f) => resolve([f]),
+        () => resolve([])
+      );
+    });
+  }
+  if (entry.isDirectory) {
+    const dirEntry = entry as FileSystemDirectoryEntry;
+    const children = await readAllDirectoryEntries(dirEntry);
+    const nested = await Promise.all(children.map((child) => traverseEntry(child)));
+    return nested.flat();
+  }
+  return [];
+}
+
+async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<File[]> {
+  const items = dataTransfer.items;
+  if (items && items.length > 0) {
+    const entries: FileSystemEntry[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i] as DataTransferItem & {
+        webkitGetAsEntry?: () => FileSystemEntry | null;
+      };
+      const entry = item.webkitGetAsEntry?.();
+      if (entry) {
+        entries.push(entry);
+      }
+    }
+    if (entries.length > 0) {
+      const results = await Promise.all(entries.map((entry) => traverseEntry(entry)));
+      return results.flat();
+    }
+  }
+  return Array.from(dataTransfer.files);
 }
 
 export function UploadModal({
@@ -14,32 +76,75 @@ export function UploadModal({
   onUploadCreated,
 }: UploadModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [files, setFiles] = useState<File[]>([]);
+  const [skippedCount, setSkippedCount] = useState(0);
   const [caseTitle, setCaseTitle] = useState("");
   const [villageTaluk, setVillageTaluk] = useState("");
+  const [useCachedMatch, setUseCachedMatch] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    const el = folderInputRef.current;
+    if (el) {
+      el.setAttribute("webkitdirectory", "");
+      el.setAttribute("directory", "");
+    }
+  }, [open]);
+
   if (!open) return null;
 
-  const appendFiles = (incoming: FileList | null) => {
-    if (!incoming) return;
-    const valid = Array.from(incoming).filter((f) =>
-      /\.(pdf|png|jpe?g|webp)$/i.test(f.name)
-    );
-    if (valid.length === 0) {
-      setErrorMsg("Only PDF, PNG, JPG, or WEBP land-record files are supported.");
+  const ingestFiles = (incoming: File[]) => {
+    if (incoming.length === 0) return;
+    const valid: File[] = [];
+    let skipped = 0;
+
+    for (const file of incoming) {
+      const cleanName = baseFileName(file.name);
+      if (SUPPORTED_DOC_RE.test(cleanName)) {
+        valid.push(file);
+      } else {
+        skipped += 1;
+      }
+    }
+
+    if (valid.length === 0 && files.length === 0) {
+      setErrorMsg(
+        "No supported land-record files found. Accepted formats: PDF, PNG, JPG, WEBP, TIF."
+      );
+      setSkippedCount(skipped);
       return;
     }
+
     setErrorMsg(null);
-    setFiles((prev) => [...prev, ...valid]);
+    if (skipped > 0) {
+      setSkippedCount((prev) => prev + skipped);
+    }
+
+    setFiles((prev) => {
+      const seen = new Set(
+        prev.map((f) => `${baseFileName(f.name)}::${f.size}::${f.lastModified}`)
+      );
+      const next = [...prev];
+      for (const f of valid) {
+        const key = `${baseFileName(f.name)}::${f.size}::${f.lastModified}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          next.push(f);
+        }
+      }
+      return next;
+    });
   };
 
-  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+  const handleDrop = async (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-    appendFiles(e.dataTransfer.files);
+    if (uploading) return;
+    const dropped = await collectDroppedFiles(e.dataTransfer);
+    ingestFiles(dropped);
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -54,6 +159,7 @@ export function UploadModal({
     const combinedTitle = [caseTitle.trim(), villageTaluk.trim()]
       .filter(Boolean)
       .join(" — ");
+    const cacheFlag = useCachedMatch;
 
     try {
       const created = await uploadCaseDocuments(
@@ -61,10 +167,11 @@ export function UploadModal({
         combinedTitle || undefined
       );
       setFiles([]);
+      setSkippedCount(0);
       setCaseTitle("");
       setVillageTaluk("");
       onClose();
-      onUploadCreated(created.case_id);
+      onUploadCreated(created.case_id, cacheFlag);
     } catch (err) {
       if (err instanceof ApiError) {
         setErrorMsg(
@@ -94,7 +201,7 @@ export function UploadModal({
               Upload Family Land Papers
             </h2>
             <p className="mt-1 text-sm text-[#78716C]">
-              Upload Sale Deeds, Patta/Chitta, VAO Adangal notes, EC extracts, FMB sketches, or legal notices (PDF/PNG).
+              Upload loose files or drop an entire folder of Sale Deeds, Patta/Chitta, VAO Adangal notes, EC extracts, FMB sketches, or legal notices.
             </p>
           </div>
           <button
@@ -142,10 +249,21 @@ export function UploadModal({
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".pdf,.png,.jpg,.jpeg,.webp"
+            accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff"
             disabled={uploading}
             onChange={(e) => {
-              appendFiles(e.target.files);
+              if (e.target.files) ingestFiles(Array.from(e.target.files));
+              e.target.value = "";
+            }}
+            className="hidden"
+          />
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            disabled={uploading}
+            onChange={(e) => {
+              if (e.target.files) ingestFiles(Array.from(e.target.files));
               e.target.value = "";
             }}
             className="hidden"
@@ -158,7 +276,7 @@ export function UploadModal({
                 setIsDragging(true);
               }}
               onDragLeave={() => setIsDragging(false)}
-              onDrop={handleDrop}
+              onDrop={(e) => void handleDrop(e)}
               className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-7 text-center transition-colors ${
                 isDragging
                   ? "border-[#FFB7B2] bg-[#FFE4E1]/40"
@@ -167,24 +285,48 @@ export function UploadModal({
             >
               <UploadCloud className="h-8 w-8 text-[#78716C]" />
               <p className="mt-2 text-sm font-medium text-[#292524]">
-                Drag and drop PDFs or scanned images here
+                Drag and drop PDFs, scans, or an entire folder here
               </p>
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => fileInputRef.current?.click()}
-                className="mt-3 rounded-full border border-[#E7E5E4] bg-white px-4 py-1.5 text-xs font-medium text-[#292524] shadow-sm hover:bg-[#F6F4EE]"
-              >
-                Browse files
-              </button>
+              <p className="mt-1 text-xs text-[#78716C]">
+                Accepts PDF, PNG, JPG, WEBP, TIF (non-document files skipped automatically)
+              </p>
+              <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="rounded-full border border-[#E7E5E4] bg-white px-4 py-1.5 text-xs font-medium text-[#292524] shadow-sm hover:bg-[#F6F4EE]"
+                >
+                  Browse files
+                </button>
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => folderInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#E7E5E4] bg-white px-4 py-1.5 text-xs font-medium text-[#292524] shadow-sm hover:bg-[#F6F4EE]"
+                >
+                  <FolderPlus className="h-3.5 w-3.5 text-[#78716C]" />
+                  <span>Browse folder</span>
+                </button>
+              </div>
+              <p className="mt-2 text-[11px] text-[#78716C]">
+                Drag a folder or use Browse files to avoid browser folder confirmation.
+              </p>
             </div>
           ) : (
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E7E5E4] bg-[#F6F4EE]/80 px-4 py-2.5">
-                <span className="text-xs font-semibold text-[#292524] tabular-nums">
-                  {files.length} {files.length === 1 ? "file" : "files"} selected
-                </span>
-                <div className="flex items-center gap-2">
+                <div className="text-xs">
+                  <span className="font-semibold text-[#292524] tabular-nums">
+                    {files.length} {files.length === 1 ? "document" : "documents"} selected
+                  </span>
+                  {skippedCount > 0 && (
+                    <span className="ml-2 text-[#78716C] tabular-nums">
+                      · {skippedCount} non-document {skippedCount === 1 ? "file" : "files"} skipped
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     disabled={uploading}
@@ -192,12 +334,24 @@ export function UploadModal({
                     className="inline-flex items-center gap-1 rounded-full border border-[#E7E5E4] bg-white px-3 py-1 text-xs font-medium text-[#292524] hover:bg-[#F6F4EE] disabled:opacity-50"
                   >
                     <Plus className="h-3 w-3" />
-                    <span>Add more</span>
+                    <span>Add files</span>
                   </button>
                   <button
                     type="button"
                     disabled={uploading}
-                    onClick={() => setFiles([])}
+                    onClick={() => folderInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#E7E5E4] bg-white px-3 py-1 text-xs font-medium text-[#292524] hover:bg-[#F6F4EE] disabled:opacity-50"
+                  >
+                    <FolderPlus className="h-3 w-3" />
+                    <span>Add folder</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => {
+                      setFiles([]);
+                      setSkippedCount(0);
+                    }}
                     className="inline-flex items-center gap-1 rounded-full border border-[#E7E5E4] bg-white px-3 py-1 text-xs font-medium text-[#991B1B] hover:bg-[#FEE2E2]/50 disabled:opacity-50"
                   >
                     <Trash2 className="h-3 w-3" />
@@ -209,12 +363,12 @@ export function UploadModal({
               <ul className="max-h-44 space-y-1.5 overflow-y-auto rounded-2xl border border-[#E7E5E4] bg-white p-3">
                 {files.map((f, idx) => (
                   <li
-                    key={`${f.name}-${idx}`}
+                    key={`${baseFileName(f.name)}-${idx}`}
                     className="flex items-center justify-between gap-2 text-xs text-[#292524]"
                   >
                     <span className="flex items-center gap-2 truncate">
                       <FileText className="h-3.5 w-3.5 shrink-0 text-[#78716C]" />
-                      <span className="truncate">{f.name}</span>
+                      <span className="truncate">{baseFileName(f.name)}</span>
                     </span>
                     <button
                       type="button"
@@ -231,6 +385,17 @@ export function UploadModal({
               </ul>
             </div>
           )}
+
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-[#E7E5E4] bg-white px-3.5 py-2.5 text-xs text-[#292524]">
+            <input
+              type="checkbox"
+              checked={useCachedMatch}
+              disabled={uploading}
+              onChange={(e) => setUseCachedMatch(e.target.checked)}
+              className="h-4 w-4 accent-[#292524]"
+            />
+            <span className="font-medium">Use cache</span>
+          </label>
 
           {errorMsg && (
             <div

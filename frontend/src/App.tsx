@@ -1,10 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
-  createBlindCaseFromBundle,
   deleteCase,
   getCase,
-  listBundles,
   listCases,
   runCasePipeline,
 } from "./api";
@@ -13,9 +11,12 @@ import { CureReadinessView } from "./components/CureReadinessView";
 import { DocumentLockerView } from "./components/DocumentLockerView";
 import { FloatingNav } from "./components/FloatingNav";
 import { LineageMatrixView } from "./components/LineageMatrixView";
-import { PipelineProgressOverlay } from "./components/PipelineProgressOverlay";
+import {
+  PipelineProgressOverlay,
+  type CompletedOverlaySnapshot,
+} from "./components/PipelineProgressOverlay";
 import { UploadModal } from "./components/UploadModal";
-import type { BundleSummary, CaseDetail, CaseSummary, ViewTab } from "./types";
+import type { CaseDetail, CaseSummary, ViewTab } from "./types";
 
 function readTabFromHash(): ViewTab {
   const hash = window.location.hash.replace(/^#\/?/, "");
@@ -32,19 +33,21 @@ function readTabFromHash(): ViewTab {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ViewTab>(() => readTabFromHash());
-  const [bundles, setBundles] = useState<BundleSummary[]>([]);
   const [savedCases, setSavedCases] = useState<CaseSummary[]>([]);
   const [activeCase, setActiveCase] = useState<CaseDetail | null>(null);
-  const [useCachedRun, setUseCachedRun] = useState(true);
   const [isRunningPipeline, setIsRunningPipeline] = useState(false);
   const [runningCaseId, setRunningCaseId] = useState<string | null>(null);
+  const [completedSnapshot, setCompletedSnapshot] =
+    useState<CompletedOverlaySnapshot | null>(null);
+  const pendingResultRef = useRef<{ detail: CaseDetail; goLocker: boolean } | null>(
+    null
+  );
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const refreshLists = async () => {
     try {
-      const [b, c] = await Promise.all([listBundles(), listCases()]);
-      setBundles(b);
+      const c = await listCases();
       setSavedCases(c);
     } catch (err) {
       setErrorBanner(
@@ -68,43 +71,17 @@ export default function App() {
     setActiveTab(tab);
   };
 
-  const handleOpenBundle = async (bundleId: string) => {
-    setErrorBanner(null);
+  const handleOverlayVisualComplete = () => {
+    const pending = pendingResultRef.current;
+    pendingResultRef.current = null;
+    setIsRunningPipeline(false);
     setRunningCaseId(null);
-    try {
-      const created = await createBlindCaseFromBundle(bundleId, {
-        reuseExisting: useCachedRun,
-      });
-      if (
-        useCachedRun &&
-        created.current_stage === "DONE" &&
-        created.latest_readiness != null
-      ) {
-        setActiveCase(created);
-        await refreshLists();
+    setCompletedSnapshot(null);
+    if (pending) {
+      setActiveCase(pending.detail);
+      if (pending.goLocker) {
         navigate("locker");
-        return;
       }
-      setIsRunningPipeline(true);
-      setRunningCaseId(created.case_id);
-      const analyzed = await runCasePipeline(created.case_id, {
-        useCache: useCachedRun,
-        forceReextract: false,
-      });
-      setActiveCase(analyzed);
-      await refreshLists();
-      navigate("locker");
-    } catch (err) {
-      setErrorBanner(
-        err instanceof ApiError
-          ? `Pipeline error (${err.status}): ${err.detail}`
-          : err instanceof Error
-          ? err.message
-          : "Failed to run bundle."
-      );
-    } finally {
-      setIsRunningPipeline(false);
-      setRunningCaseId(null);
     }
   };
 
@@ -135,6 +112,8 @@ export default function App() {
   const handleRerunLive = async () => {
     if (!activeCase) return;
     setErrorBanner(null);
+    pendingResultRef.current = null;
+    setCompletedSnapshot(null);
     setIsRunningPipeline(true);
     setRunningCaseId(activeCase.case_id);
     try {
@@ -142,9 +121,18 @@ export default function App() {
         useCache: false,
         forceReextract: true,
       });
-      setActiveCase(updated);
       await refreshLists();
+      pendingResultRef.current = { detail: updated, goLocker: false };
+      setCompletedSnapshot({
+        caseId: updated.case_id,
+        runMode: updated.run_mode ?? "LIVE",
+        stages: updated.stage_progress ?? [],
+      });
     } catch (err) {
+      pendingResultRef.current = null;
+      setCompletedSnapshot(null);
+      setIsRunningPipeline(false);
+      setRunningCaseId(null);
       setErrorBanner(
         err instanceof ApiError
           ? `Live re-run error (${err.status}): ${err.detail}`
@@ -152,25 +140,32 @@ export default function App() {
           ? err.message
           : "Failed to re-run pipeline."
       );
-    } finally {
-      setIsRunningPipeline(false);
-      setRunningCaseId(null);
     }
   };
 
-  const handleUploadCreated = async (caseId: string) => {
+  const handleUploadCreated = async (caseId: string, useCache: boolean = true) => {
     setErrorBanner(null);
+    pendingResultRef.current = null;
+    setCompletedSnapshot(null);
     setIsRunningPipeline(true);
     setRunningCaseId(caseId);
     try {
       const analyzed = await runCasePipeline(caseId, {
-        useCache: false,
+        useCache,
         forceReextract: false,
       });
-      setActiveCase(analyzed);
       await refreshLists();
-      navigate("locker");
+      pendingResultRef.current = { detail: analyzed, goLocker: true };
+      setCompletedSnapshot({
+        caseId: analyzed.case_id,
+        runMode: analyzed.run_mode ?? (useCache ? "CACHED" : "UPLOAD"),
+        stages: analyzed.stage_progress ?? [],
+      });
     } catch (err) {
+      pendingResultRef.current = null;
+      setCompletedSnapshot(null);
+      setIsRunningPipeline(false);
+      setRunningCaseId(null);
       await refreshLists();
       setErrorBanner(
         err instanceof ApiError
@@ -179,9 +174,6 @@ export default function App() {
           ? err.message
           : "Failed to analyze uploaded documents."
       );
-    } finally {
-      setIsRunningPipeline(false);
-      setRunningCaseId(null);
     }
   };
 
@@ -198,11 +190,7 @@ export default function App() {
 
       {activeTab === "cases" && (
         <CasesView
-          bundles={bundles}
           savedCases={savedCases}
-          useCachedRun={useCachedRun}
-          onToggleCachedRun={setUseCachedRun}
-          onOpenBundle={handleOpenBundle}
           onOpenSavedCase={handleOpenSavedCase}
           onDeleteSavedCase={handleDeleteSavedCase}
           onOpenUpload={() => setUploadModalOpen(true)}
@@ -257,12 +245,16 @@ export default function App() {
       <PipelineProgressOverlay
         visible={isRunningPipeline}
         caseId={runningCaseId}
+        completedSnapshot={completedSnapshot}
+        onVisualComplete={handleOverlayVisualComplete}
       />
 
       <UploadModal
         open={uploadModalOpen}
         onClose={() => setUploadModalOpen(false)}
-        onUploadCreated={(caseId) => void handleUploadCreated(caseId)}
+        onUploadCreated={(caseId, useCache) =>
+          void handleUploadCreated(caseId, useCache)
+        }
       />
     </div>
   );

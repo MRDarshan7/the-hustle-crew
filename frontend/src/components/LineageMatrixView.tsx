@@ -3,7 +3,6 @@ import {
   BaseEdge,
   Controls,
   EdgeLabelRenderer,
-  getBezierPath,
   Handle,
   MarkerType,
   MiniMap,
@@ -49,7 +48,18 @@ interface LineageMatrixViewProps {
 interface LineageNodeData extends Record<string, unknown> {
   rawNode: TitleLineageNode;
   yearsUnmutated?: number | null;
+  hasIncoming?: boolean;
+  hasOutgoing?: boolean;
 }
+
+const NODE_W = 248;
+const NODE_H_EST = 152;
+const NODE_H_BOUND = 165;
+const COL_GAP = 250;
+const COL_STRIDE = NODE_W + COL_GAP; // 498px
+const ROW_STRIDE = 310; // ~145-158px open vertical gutter between rows
+const PILL_W = 184;
+const PILL_H = 44;
 
 const EDGE_COLORS: Record<
   TitleLineageEdgeType,
@@ -88,7 +98,7 @@ const EDGE_COLORS: Record<
 };
 
 function LineageNodeCard({ data }: NodeProps<Node<LineageNodeData>>) {
-  const { rawNode, yearsUnmutated } = data;
+  const { rawNode, yearsUnmutated, hasIncoming = true, hasOutgoing = true } = data;
   const showUnmutatedBadge =
     yearsUnmutated != null &&
     yearsUnmutated > 0 &&
@@ -99,7 +109,7 @@ function LineageNodeCard({ data }: NodeProps<Node<LineageNodeData>>) {
 
   return (
     <div
-      className={`w-[240px] rounded-2xl border bg-white p-3.5 shadow-soft ${
+      className={`w-[248px] rounded-2xl border bg-white p-3.5 shadow-soft ${
         rawNode.risk_flag || !rawNode.is_registered
           ? "border-[#FCA5A5]"
           : "border-[#C5DAC5]"
@@ -108,7 +118,9 @@ function LineageNodeCard({ data }: NodeProps<Node<LineageNodeData>>) {
       <Handle
         type="target"
         position={Position.Left}
-        className="!h-2.5 !w-2.5 !border-white !bg-[#78716C]"
+        className={`!h-1.5 !w-1.5 !border-white !bg-[#78716C] transition-opacity ${
+          hasIncoming ? "opacity-75" : "pointer-events-none opacity-0"
+        }`}
       />
       <div className="flex items-center justify-between gap-2">
         <span className="rounded-full bg-[#F6F4EE] px-2 py-0.5 text-[10px] font-semibold text-[#78716C] tabular-nums">
@@ -151,7 +163,9 @@ function LineageNodeCard({ data }: NodeProps<Node<LineageNodeData>>) {
       <Handle
         type="source"
         position={Position.Right}
-        className="!h-2.5 !w-2.5 !border-white !bg-[#292524]"
+        className={`!h-1.5 !w-1.5 !border-white !bg-[#292524] transition-opacity ${
+          hasOutgoing ? "opacity-75" : "pointer-events-none opacity-0"
+        }`}
       />
     </div>
   );
@@ -159,11 +173,74 @@ function LineageNodeCard({ data }: NodeProps<Node<LineageNodeData>>) {
 
 const nodeTypes = { lineageCard: LineageNodeCard };
 
+type RouteKind = "adjacent" | "skip" | "cross";
+
+interface EdgeRoutePlan {
+  kind: RouteKind;
+  routeY?: number;
+  laneYOffset?: number;
+  exitOffset: number;
+  entryOffset: number;
+  labelX: number;
+  labelY: number;
+}
+
 interface LineageEdgeData extends Record<string, unknown> {
   rawEdge: TitleLineageEdge;
-  stroke: string;
-  dashed: boolean;
+  route: EdgeRoutePlan;
   onInspect: (edge: TitleLineageEdge) => void;
+}
+
+function buildRoundedOrthogonalPath(
+  rawPoints: Array<[number, number]>,
+  cornerRadius = 16
+): string {
+  // Collapse consecutive duplicate points cleanly
+  const pts: Array<[number, number]> = [];
+  for (const pt of rawPoints) {
+    const prev = pts[pts.length - 1];
+    if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) > 0.5) {
+      pts.push(pt);
+    }
+  }
+  if (pts.length === 0) return "";
+  if (pts.length === 1) return `M ${pts[0][0]} ${pts[0][1]}`;
+  if (pts.length === 2) {
+    return `M ${pts[0][0]} ${pts[0][1]} L ${pts[1][0]} ${pts[1][1]}`;
+  }
+
+  const cmds: string[] = [`M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`];
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const [xPrev, yPrev] = pts[i - 1];
+    const [xCurr, yCurr] = pts[i];
+    const [xNext, yNext] = pts[i + 1];
+
+    const v1x = xCurr - xPrev;
+    const v1y = yCurr - yPrev;
+    const v2x = xNext - xCurr;
+    const v2y = yNext - yCurr;
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+
+    if (len1 < 1 || len2 < 1) {
+      cmds.push(`L ${xCurr.toFixed(1)} ${yCurr.toFixed(1)}`);
+      continue;
+    }
+
+    const r = Math.min(cornerRadius, len1 / 2, len2 / 2);
+    const inX = xCurr - (v1x / len1) * r;
+    const inY = yCurr - (v1y / len1) * r;
+    const outX = xCurr + (v2x / len2) * r;
+    const outY = yCurr + (v2y / len2) * r;
+
+    cmds.push(`L ${inX.toFixed(1)} ${inY.toFixed(1)}`);
+    cmds.push(
+      `Q ${xCurr.toFixed(1)} ${yCurr.toFixed(1)} ${outX.toFixed(1)} ${outY.toFixed(1)}`
+    );
+  }
+  const last = pts[pts.length - 1];
+  cmds.push(`L ${last[0].toFixed(1)} ${last[1].toFixed(1)}`);
+  return cmds.join(" ");
 }
 
 function LineageEdgeCard({
@@ -172,20 +249,62 @@ function LineageEdgeCard({
   sourceY,
   targetX,
   targetY,
-  sourcePosition,
-  targetPosition,
   markerEnd,
   style,
   data,
 }: EdgeProps<Edge<LineageEdgeData>>) {
-  const [edgePath, labelX, labelY] = getBezierPath({
-    sourceX,
-    sourceY,
-    targetX,
-    targetY,
-    sourcePosition,
-    targetPosition,
-  });
+  const route = data?.route;
+  let edgePath = "";
+  let labelX = (sourceX + targetX) / 2;
+  let labelY = (sourceY + targetY) / 2;
+
+  if (!route) {
+    edgePath = buildRoundedOrthogonalPath([
+      [sourceX, sourceY],
+      [targetX, targetY],
+    ]);
+  } else if (route.kind === "adjacent") {
+    const laneOffset = route.laneYOffset ?? 0;
+    if (Math.abs(laneOffset) < 1 && Math.abs(sourceY - targetY) < 4) {
+      edgePath = `M ${sourceX.toFixed(1)} ${sourceY.toFixed(1)} L ${targetX.toFixed(1)} ${targetY.toFixed(1)}`;
+    } else if (Math.abs(laneOffset) < 1) {
+      const midX = (sourceX + targetX) / 2;
+      edgePath = buildRoundedOrthogonalPath([
+        [sourceX, sourceY],
+        [midX, sourceY],
+        [midX, targetY],
+        [targetX, targetY],
+      ]);
+    } else {
+      const laneY = (sourceY + targetY) / 2 + laneOffset;
+      const exitX = sourceX + route.exitOffset;
+      const entryX = targetX + route.entryOffset;
+      edgePath = buildRoundedOrthogonalPath([
+        [sourceX, sourceY],
+        [exitX, sourceY],
+        [exitX, laneY],
+        [entryX, laneY],
+        [entryX, targetY],
+        [targetX, targetY],
+      ]);
+    }
+    labelX = route.labelX;
+    labelY = route.labelY;
+  } else {
+    const laneY = route.routeY ?? (sourceY + targetY) / 2;
+    const exitX = sourceX + route.exitOffset;
+    const entryX = targetX + route.entryOffset;
+    edgePath = buildRoundedOrthogonalPath([
+      [sourceX, sourceY],
+      [exitX, sourceY],
+      [exitX, laneY],
+      [entryX, laneY],
+      [entryX, targetY],
+      [targetX, targetY],
+    ]);
+    labelX = route.labelX;
+    labelY = route.labelY;
+  }
 
   const relationText = data?.rawEdge?.relation ?? "";
 
@@ -207,9 +326,9 @@ function LineageEdgeCard({
               position: "absolute",
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
               pointerEvents: "all",
-              zIndex: 20,
+              zIndex: 15,
             }}
-            className="nodrag nopan max-w-[180px] cursor-pointer rounded-xl border border-[#E7E5E4] bg-[#FDFCF8]/95 px-2.5 py-1 text-center text-[11px] font-medium leading-tight text-[#292524] shadow-sm transition-colors hover:border-[#292524]"
+            className="nodrag nopan max-w-[180px] cursor-pointer rounded-lg border border-[#E7E5E4] bg-[#FDFCF8]/95 px-2.5 py-1 text-center text-[11px] font-medium leading-snug text-[#292524] shadow-sm transition-colors hover:border-[#292524]"
           >
             <span className="line-clamp-2 break-words">{relationText}</span>
           </button>
@@ -267,9 +386,10 @@ export function LineageMatrixView({
     [discrepancies]
   );
 
-  // Deterministic layered column layout so nodes never stack on each other
+  // Deterministic layered column layout + geometry-aware edge routing around node cards
   const { rfNodes, rfEdges } = useMemo(() => {
     const rawNodes = lineage?.nodes ?? [];
+    const rawEdges = lineage?.edges ?? [];
     const sorted = [...rawNodes].sort(
       (a, b) => extractYearNum(a.event_date) - extractYearNum(b.event_date)
     );
@@ -282,32 +402,186 @@ export function LineageMatrixView({
       byYearBucket.set(y, list);
     }
 
+    const incomingSet = new Set<string>();
+    const outgoingSet = new Set<string>();
+    for (const e of rawEdges) {
+      outgoingSet.add(e.source_node_id);
+      incomingSet.add(e.target_node_id);
+    }
+
+    const nodeGridMap = new Map<
+      string,
+      { col: number; row: number; x: number; y: number }
+    >();
     const nodes: Node<LineageNodeData>[] = [];
     let colIdx = 0;
     for (const [, group] of byYearBucket.entries()) {
       group.forEach((rawNode, rowIdx) => {
+        const x = colIdx * COL_STRIDE;
+        const y = rowIdx * ROW_STRIDE;
+        nodeGridMap.set(rawNode.node_id, { col: colIdx, row: rowIdx, x, y });
         nodes.push({
           id: rawNode.node_id,
           type: "lineageCard",
-          position: { x: colIdx * 450, y: rowIdx * 195 },
+          position: { x, y },
+          zIndex: 10,
           data: {
             rawNode,
             yearsUnmutated: lineage?.years_unmutated,
+            hasIncoming: incomingSet.has(rawNode.node_id),
+            hasOutgoing: outgoingSet.has(rawNode.node_id),
           },
         });
       });
       colIdx += 1;
     }
 
-    const edges: Edge<LineageEdgeData>[] = (lineage?.edges ?? []).map((e, idx) => {
+    const boxesOverlap = (
+      ax: number,
+      ay: number,
+      aw: number,
+      ah: number,
+      bx: number,
+      by: number,
+      bw: number,
+      bh: number
+    ) =>
+      Math.abs(ax - bx) < (aw + bw) / 2 && Math.abs(ay - by) < (ah + bh) / 2;
+
+    const pillCollidesWithAnyNode = (px: number, py: number) => {
+      for (const np of nodeGridMap.values()) {
+        const ncx = np.x + NODE_W / 2;
+        const ncy = np.y + NODE_H_BOUND / 2;
+        if (
+          boxesOverlap(px, py, PILL_W, PILL_H, ncx, ncy, NODE_W + 16, NODE_H_BOUND + 12)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const parallelCounts = new Map<string, number>();
+    const skipRowCounts = new Map<number, number>();
+    const crossGutterCounts = new Map<number, number>();
+    const placedPills: Array<{ x: number; y: number }> = [];
+
+    const PARALLEL_OFFSETS = [0, -52, 52, -104, 104];
+    const GUTTER_OFFSETS = [0, -34, 34];
+
+    const edges: Edge<LineageEdgeData>[] = rawEdges.map((e, idx) => {
       const styleMeta =
         EDGE_COLORS[e.edge_type] ?? EDGE_COLORS.REGISTERED_TRANSFER;
+      const src = nodeGridMap.get(e.source_node_id);
+      const tgt = nodeGridMap.get(e.target_node_id);
+
+      let route: EdgeRoutePlan;
+      if (!src || !tgt) {
+        route = {
+          kind: "adjacent",
+          exitOffset: 30,
+          entryOffset: -30,
+          labelX: 0,
+          labelY: 0,
+        };
+      } else {
+        const srcHandleX = src.x + NODE_W;
+        const srcHandleY = src.y + NODE_H_EST / 2;
+        const tgtHandleX = tgt.x;
+        const tgtHandleY = tgt.y + NODE_H_EST / 2;
+        const isForward = src.col <= tgt.col;
+
+        if (src.row === tgt.row && Math.abs(tgt.col - src.col) === 1) {
+          // Case 1: Adjacent same-row edge centered in 250px open gap
+          const pairKey = [src.col, tgt.col, src.row].join(":");
+          const pLane = parallelCounts.get(pairKey) ?? 0;
+          parallelCounts.set(pairKey, pLane + 1);
+          const laneOffset = PARALLEL_OFFSETS[pLane % PARALLEL_OFFSETS.length];
+          const midX = (srcHandleX + tgtHandleX) / 2;
+          const midY = (srcHandleY + tgtHandleY) / 2 + laneOffset;
+          route = {
+            kind: "adjacent",
+            laneYOffset: laneOffset,
+            exitOffset: isForward ? 28 : -28,
+            entryOffset: isForward ? -28 : 28,
+            labelX: midX,
+            labelY: midY,
+          };
+        } else if (src.row === tgt.row) {
+          // Case 2: Skip-column same-row edge routed cleanly above or below row
+          const sLane = skipRowCounts.get(src.row) ?? 0;
+          skipRowCounts.set(src.row, sLane + 1);
+          const goAbove = sLane % 2 === 0;
+          const tier = Math.floor(sLane / 2);
+          const rowTop = src.row * ROW_STRIDE;
+          const rowBottom = rowTop + NODE_H_BOUND;
+          const detourY = goAbove
+            ? rowTop - 56 - tier * 56
+            : rowBottom + 56 + tier * 56;
+          const exitOff = isForward ? 34 : -34;
+          const entryOff = isForward ? -34 : 34;
+          const segStartX = srcHandleX + exitOff;
+          const segEndX = tgtHandleX + entryOff;
+          route = {
+            kind: "skip",
+            routeY: detourY,
+            exitOffset: exitOff,
+            entryOffset: entryOff,
+            labelX: (segStartX + segEndX) / 2,
+            labelY: detourY,
+          };
+        } else {
+          // Case 3: Cross-row edge routed through open inter-row gutter
+          const gutterRow =
+            tgt.row > src.row ? tgt.row - 1 : src.row - 1;
+          const gLane = crossGutterCounts.get(gutterRow) ?? 0;
+          crossGutterCounts.set(gutterRow, gLane + 1);
+          const gutterCenterY =
+            (gutterRow * ROW_STRIDE + NODE_H_BOUND + (gutterRow + 1) * ROW_STRIDE) /
+            2;
+          const gutterY =
+            gutterCenterY + GUTTER_OFFSETS[gLane % GUTTER_OFFSETS.length];
+          const exitOff = 34;
+          const entryOff = -34;
+          const segStartX = srcHandleX + exitOff;
+          const segEndX = tgtHandleX + entryOff;
+          route = {
+            kind: "cross",
+            routeY: gutterY,
+            exitOffset: exitOff,
+            entryOffset: entryOff,
+            labelX: (segStartX + segEndX) / 2,
+            labelY: gutterY,
+          };
+        }
+
+        // Resolve any rare pill-vs-pill or pill-vs-node overlap cleanly
+        let candidateY = route.labelY;
+        const collidesPill = (px: number, py: number) =>
+          placedPills.some((p) => boxesOverlap(px, py, PILL_W, PILL_H, p.x, p.y, PILL_W, PILL_H));
+
+        if (collidesPill(route.labelX, candidateY) || pillCollidesWithAnyNode(route.labelX, candidateY)) {
+          for (const dy of [-48, 48, -96, 96, -144, 144]) {
+            const tryY = route.labelY + dy;
+            if (!collidesPill(route.labelX, tryY) && !pillCollidesWithAnyNode(route.labelX, tryY)) {
+              candidateY = tryY;
+              if (route.routeY !== undefined) route.routeY = tryY;
+              if (route.laneYOffset !== undefined) route.laneYOffset += dy;
+              break;
+            }
+          }
+        }
+        route.labelY = candidateY;
+        placedPills.push({ x: route.labelX, y: route.labelY });
+      }
+
       return {
         id: `e-${e.source_node_id}-${e.target_node_id}-${idx}`,
         type: "lineageEdge",
         source: e.source_node_id,
         target: e.target_node_id,
         animated: styleMeta.dashed,
+        zIndex: 1,
         style: {
           stroke: styleMeta.stroke,
           strokeWidth: 2,
@@ -319,8 +593,7 @@ export function LineageMatrixView({
         },
         data: {
           rawEdge: e,
-          stroke: styleMeta.stroke,
-          dashed: styleMeta.dashed,
+          route,
           onInspect: (edge) => {
             setInspectedNode(null);
             setInspectedEdge(edge);
@@ -467,7 +740,7 @@ export function LineageMatrixView({
                     nodeTypes={nodeTypes}
                     edgeTypes={edgeTypes}
                     fitView
-                    fitViewOptions={{ padding: 0.22 }}
+                    fitViewOptions={{ padding: 0.24 }}
                     onNodeClick={(_, node) => {
                       setInspectedEdge(null);
                       setInspectedNode(node.data.rawNode);
