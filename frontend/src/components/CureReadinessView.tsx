@@ -110,40 +110,51 @@ function sanitizeDisplayMarkdown(raw: string): string {
     .join("\n\n");
 }
 
+function pillarBarColor(score: number): string {
+  if (score >= 80) return "#1F5132";
+  if (score >= 45) return "#D97706";
+  return "#DC2626";
+}
+
 function ScoreRing({ score }: { score: number }) {
-  const radius = 38;
+  const clampedScore = Math.max(0, Math.min(100, score));
+  const radius = 66;
   const circumference = 2 * Math.PI * radius;
-  const offset = circumference - (Math.max(0, Math.min(100, score)) / 100) * circumference;
-  const strokeColor =
-    score >= 80 ? "#1F5132" : score >= 45 ? "#B45309" : "#991B1B";
+  const offset = circumference - (clampedScore / 100) * circumference;
+  const strokeColor = pillarBarColor(clampedScore);
 
   return (
-    <div className="relative flex h-24 w-24 shrink-0 items-center justify-center">
-      <svg className="h-24 w-24 -rotate-90" viewBox="0 0 96 96">
+    <div className="relative mx-auto flex h-[164px] w-[164px] shrink-0 items-center justify-center">
+      <svg className="h-full w-full -rotate-90" viewBox="0 0 160 160">
         <circle
-          cx="48"
-          cy="48"
+          cx="80"
+          cy="80"
           r={radius}
           fill="none"
-          stroke="#E7E5E4"
-          strokeWidth="8"
+          stroke="#EFECE6"
+          strokeWidth="13"
         />
         <circle
-          cx="48"
-          cy="48"
+          cx="80"
+          cy="80"
           r={radius}
           fill="none"
           stroke={strokeColor}
-          strokeWidth="8"
+          strokeWidth="13"
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={offset}
           className="transition-all duration-500"
         />
       </svg>
-      <span className="absolute text-xl font-bold text-[#292524] tabular-nums">
-        {score}
-      </span>
+      <div className="absolute flex flex-col items-center justify-center leading-none">
+        <span className="text-5xl font-bold tracking-tight text-[#292524] tabular-nums">
+          {score}
+        </span>
+        <span className="mt-1 text-xs font-medium text-[#78716C] tabular-nums">
+          / 100
+        </span>
+      </div>
     </div>
   );
 }
@@ -444,21 +455,59 @@ export function CureReadinessView({
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
             {/* Overall Readiness Card */}
-            <div className="flex h-full flex-col justify-between rounded-2xl border border-[#E7E5E4] bg-white p-5 shadow-soft">
-              <div className="flex items-center gap-4">
+            <div className="flex h-full flex-col justify-between gap-4 rounded-2xl border border-[#E7E5E4] bg-white p-5 shadow-soft">
+              <div className="flex flex-col items-center gap-2 text-center">
+                <p className="text-sm font-semibold text-[#292524]">
+                  Overall Title Readiness
+                </p>
+                <span
+                  className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${readinessBadgeClasses(
+                    readiness.overall_status
+                  )}`}
+                >
+                  {formatOverallStatusLabel(readiness.overall_status)}
+                </span>
+              </div>
+
+              <div className="flex justify-center py-1">
                 <ScoreRing score={readiness.title_readiness_score} />
-                <div>
-                  <p className="text-xs font-medium text-[#78716C]">
-                    Overall Title Readiness
-                  </p>
-                  <span
-                    className={`mt-1.5 inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${readinessBadgeClasses(
-                      readiness.overall_status
-                    )}`}
-                  >
-                    {formatOverallStatusLabel(readiness.overall_status)}
-                  </span>
-                </div>
+              </div>
+
+              <div className="space-y-2.5 rounded-xl bg-[#FAF9F6] p-3">
+                {[
+                  {
+                    label: "Fair Sale",
+                    score: readiness.fair_sale_readiness.score,
+                  },
+                  {
+                    label: "Inheritance",
+                    score: readiness.inheritance_readiness.score,
+                  },
+                  {
+                    label: "Bank Pledge",
+                    score: readiness.bank_pledge_readiness.score,
+                  },
+                ].map((item) => (
+                  <div key={item.label} className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-[#57534E]">
+                        {item.label}
+                      </span>
+                      <span className="font-semibold text-[#292524] tabular-nums">
+                        {item.score}/100
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#EFECE6]">
+                      <div
+                        className="h-full rounded-full transition-all duration-500"
+                        style={{
+                          width: `${Math.max(0, Math.min(100, item.score))}%`,
+                          backgroundColor: pillarBarColor(item.score),
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
               </div>
 
               {/* Dispute & Delay Risk */}
@@ -468,7 +517,7 @@ export function CureReadinessView({
                 );
                 return (
                   <div
-                    className={`mt-5 rounded-xl border p-3.5 text-xs ${riskStyle.box}`}
+                    className={`mt-auto rounded-xl border p-3.5 text-xs ${riskStyle.box}`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span
