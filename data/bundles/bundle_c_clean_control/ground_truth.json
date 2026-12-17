@@ -1,0 +1,99 @@
+{
+  "bundle_id": "bundle_c_clean_control",
+  "case_name": "Clean Title Control Case \u2014 Fully Mutated & Unencumbered",
+  "case_type": "CLEAN_CONTROL",
+  "language_detected": [
+    "ta",
+    "en"
+  ],
+  "jurisdiction": {
+    "state": "Tamil Nadu",
+    "district": "Thiruvallur",
+    "taluk": "Poonamallee",
+    "village": "Kattupakkam",
+    "sro": "SRO Poonamallee"
+  },
+  "loan_application_context": {
+    "applicant_name": "S. Anitha",
+    "requested_loan_inr": 3200000,
+    "loan_purpose": "Collateralized Term Loan",
+    "temenos_product_code": "TEM-TERM-SEC-03"
+  },
+  "canonical_property": {
+    "old_survey_number": null,
+    "survey_number": "205/1A2",
+    "patta_number": "2407",
+    "extent_acres": 2.1,
+    "extent_hectares": 0.85,
+    "boundaries": {
+      "north": "Survey No. 205/1A1",
+      "south": "Survey No. 205/1B",
+      "east": "Survey No. 206/3",
+      "west": "Survey No. 204/8"
+    }
+  },
+  "legal_heirs": [
+    {
+      "name": "S. Anitha",
+      "relationship": "Self (Sole Absolute Owner)",
+      "status": "SOLE_OWNER",
+      "consent_obtained": true
+    }
+  ],
+  "documents": [
+    {
+      "filename": "01_sale_deed_2018.pdf",
+      "doc_type": "SALE_DEED",
+      "issue_date": "2018-09-19",
+      "key_claims": {
+        "doc_no": "4210/2018",
+        "vendee": "S. Anitha",
+        "survey_no": "205/1A2",
+        "extent_acres": 2.1
+      }
+    },
+    {
+      "filename": "02_mutated_patta_2025.pdf",
+      "doc_type": "PATTA_CHITTA",
+      "issue_date": "2025-12-14",
+      "key_claims": {
+        "patta_no": "2407",
+        "pattadar": "S. Anitha",
+        "survey_no": "205/1A2",
+        "extent_acres": 2.1,
+        "mutated": true
+      }
+    },
+    {
+      "filename": "03_subregistrar_ec_2015_2026.pdf",
+      "doc_type": "ENCUMBRANCE_CERTIFICATE",
+      "issue_date": "2026-04-12",
+      "key_claims": {
+        "active_mortgages": 0,
+        "clean_ec": true
+      }
+    },
+    {
+      "filename": "04_fmb_aligned_sketch.png",
+      "doc_type": "FMB_SKETCH",
+      "issue_date": "2025-12-14",
+      "key_claims": {
+        "survey_no": "205/1A2",
+        "extent_hectares": 0.85,
+        "extent_acres": 2.1
+      }
+    }
+  ],
+  "discrepancies": [],
+  "expected_outcome": {
+    "discrepancy_count": 0,
+    "collateral_status": "COLLATERAL_ELIGIBLE",
+    "bankability_score": 96,
+    "temenos_collateral_bridge": {
+      "collateralDecision": "ELIGIBLE",
+      "riskGrade": "A-CLEAR",
+      "ltvCapPercent": 75,
+      "blockingConditions": []
+    }
+  }
+}

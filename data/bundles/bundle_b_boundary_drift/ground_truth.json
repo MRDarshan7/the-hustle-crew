@@ -1,0 +1,123 @@
+{
+  "bundle_id": "bundle_b_boundary_drift",
+  "case_name": "Resurvey & FMB Boundary Conflict Case",
+  "case_type": "BOUNDARY_DRIFT",
+  "language_detected": [
+    "ta",
+    "en"
+  ],
+  "jurisdiction": {
+    "state": "Tamil Nadu",
+    "district": "Kancheepuram",
+    "taluk": "Sriperumbudur",
+    "village": "Nemili",
+    "sro": "SRO Sriperumbudur"
+  },
+  "loan_application_context": {
+    "applicant_name": "R. Balasubramanian",
+    "requested_loan_inr": 1800000,
+    "loan_purpose": "Collateralized MSME Working Capital",
+    "temenos_product_code": "TEM-MSME-LAND-02"
+  },
+  "canonical_property": {
+    "old_survey_number": "88/2",
+    "survey_number": "119/4A",
+    "patta_number": "1192",
+    "extent_acres": 0.85,
+    "extent_hectares": 0.345,
+    "boundaries": {
+      "north": "CONFLICT: Deed claims Old S.No. 88/1 (Muthusamy) vs FMB shows S.No. 120/2 (Poramboke Canal)",
+      "south": "119/4B (Old 88/3) Panchayat Road",
+      "east": "119/5 (Old 89/1)",
+      "west": "118/3 (Old 87/4)"
+    }
+  },
+  "legal_heirs": [
+    {
+      "name": "R. Balasubramanian",
+      "relationship": "Self (Sole Living Owner)",
+      "status": "SOLE_OWNER",
+      "consent_obtained": true
+    }
+  ],
+  "documents": [
+    {
+      "filename": "01_pre_resurvey_sale_deed_1989.pdf",
+      "doc_type": "SALE_DEED",
+      "issue_date": "1989-05-09",
+      "key_claims": {
+        "doc_no": "742/1989",
+        "old_survey_no": "88/2",
+        "north_boundary": "Old Survey No. 88/1 (Muthusamy)",
+        "extent_acres": 0.85
+      }
+    },
+    {
+      "filename": "02_current_patta_resurvey_2025.pdf",
+      "doc_type": "PATTA_CHITTA",
+      "issue_date": "2025-12-02",
+      "key_claims": {
+        "patta_no": "1192",
+        "resurvey_no": "119/4A",
+        "old_survey_correlation_present": false,
+        "extent_acres": 0.85
+      }
+    },
+    {
+      "filename": "03_fmb_boundary_conflict_sketch.png",
+      "doc_type": "FMB_SKETCH",
+      "issue_date": "2025-12-02",
+      "key_claims": {
+        "resurvey_no": "119/4A",
+        "north_neighbor_survey": "120/2 (Poramboke Canal)"
+      }
+    },
+    {
+      "filename": "04_subregistrar_ec_1988_2026.pdf",
+      "doc_type": "ENCUMBRANCE_CERTIFICATE",
+      "issue_date": "2026-04-11",
+      "key_claims": {
+        "active_mortgages": 0,
+        "clean_ec": true
+      }
+    }
+  ],
+  "discrepancies": [
+    {
+      "discrepancy_id": "DISC-B-01",
+      "category": "SURVEY_RESURVEY_CORRELATION_GAP",
+      "severity": "HIGH",
+      "summary": "1989 Sale Deed cites Old Survey No. 88/2 whereas 2025 Patta No. 1192 cites Resurvey No. 119/4A without an official A-Register / Survey Correlation Statement linking the two.",
+      "conflicting_sources": [
+        "01_pre_resurvey_sale_deed_1989.pdf",
+        "02_current_patta_resurvey_2025.pdf"
+      ],
+      "remediation_action": "Obtain certified Old-to-New Survey Correlation Statement from Sriperumbudur Taluk Office."
+    },
+    {
+      "discrepancy_id": "DISC-B-02",
+      "category": "BOUNDARY_NEIGHBOR_CONFLICT",
+      "severity": "CRITICAL",
+      "summary": "Northern boundary mismatch: 1989 Deed schedule recites Northern neighbor as Old Survey No. 88/1 (Muthusamy), whereas FMB Sketch places Northern neighbor as Survey No. 120/2 (Poramboke Canal).",
+      "conflicting_sources": [
+        "01_pre_resurvey_sale_deed_1989.pdf",
+        "03_fmb_boundary_conflict_sketch.png"
+      ],
+      "remediation_action": "Conduct joint Taluk Surveyor field verification & Rectification Deed / FMB correction before collateral acceptance."
+    }
+  ],
+  "expected_outcome": {
+    "discrepancy_count": 2,
+    "collateral_status": "COLLATERAL_HOLD",
+    "bankability_score": 52,
+    "temenos_collateral_bridge": {
+      "collateralDecision": "HOLD",
+      "riskGrade": "C-HOLD",
+      "ltvCapPercent": 0,
+      "blockingConditions": [
+        "Missing Old Survey (88/2) to Resurvey (119/4A) correlation certificate",
+        "Northern boundary conflict (Deed Old 88/1 vs FMB 120/2 Poramboke Canal)"
+      ]
+    }
+  }
+}

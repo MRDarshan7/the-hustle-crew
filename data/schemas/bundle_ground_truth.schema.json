@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tangled-land-records.local/schemas/bundle_ground_truth.schema.json",
+  "title": "LandRecordBundleGroundTruth",
+  "description": "Ground-truth schema for multi-document Tamil Nadu land record test bundles and Temenos Collateral Bridge validation.",
+  "type": "object",
+  "required": [
+    "bundle_id",
+    "case_name",
+    "jurisdiction",
+    "loan_application_context",
+    "canonical_property",
+    "documents",
+    "discrepancies",
+    "expected_outcome"
+  ],
+  "properties": {
+    "bundle_id": { "type": "string" },
+    "case_name": { "type": "string" },
+    "case_type": { "type": "string", "enum": ["UNPARTITIONED_ESTATE", "BOUNDARY_DRIFT", "CLEAN_CONTROL", "HEAVILY_ENTANGLED_DISPUTED"] },
+    "language_detected": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "jurisdiction": {
+      "type": "object",
+      "required": ["state", "district", "taluk", "village", "sro"],
+      "properties": {
+        "state": { "type": "string" },
+        "district": { "type": "string" },
+        "taluk": { "type": "string" },
+        "village": { "type": "string" },
+        "sro": { "type": "string" }
+      }
+    },
+    "loan_application_context": {
+      "type": "object",
+      "required": ["applicant_name", "requested_loan_inr", "loan_purpose", "temenos_product_code"],
+      "properties": {
+        "applicant_name": { "type": "string" },
+        "requested_loan_inr": { "type": "number" },
+        "loan_purpose": { "type": "string" },
+        "temenos_product_code": { "type": "string" }
+      }
+    },
+    "canonical_property": {
+      "type": "object",
+      "required": ["survey_number", "extent_acres", "boundaries"],
+      "properties": {
+        "old_survey_number": { "type": ["string", "null"] },
+        "survey_number": { "type": "string" },
+        "patta_number": { "type": ["string", "null"] },
+        "extent_acres": { "type": "number" },
+        "extent_hectares": { "type": "number" },
+        "boundaries": {
+          "type": "object",
+          "required": ["north", "south", "east", "west"],
+          "properties": {
+            "north": { "type": "string" },
+            "south": { "type": "string" },
+            "east": { "type": "string" },
+            "west": { "type": "string" }
+          }
+        }
+      }
+    },
+    "legal_heirs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "relationship", "status", "consent_obtained"],
+        "properties": {
+          "name": { "type": "string" },
+          "relationship": { "type": "string" },
+          "status": { "type": "string", "enum": ["LIVING_RESIDENT", "LIVING_ABSENT_DOMESTIC", "LIVING_ABSENT_OVERSEAS", "DECEASED", "SOLE_OWNER"] },
+          "consent_obtained": { "type": "boolean" },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "documents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["filename", "doc_type", "issue_date", "key_claims"],
+        "properties": {
+          "filename": { "type": "string" },
+          "doc_type": { "type": "string" },
+          "holder_silo": {
+            "type": "string",
+            "enum": ["DOCUMENT_WRITER_SUBREGISTRAR", "TALUK_OFFICE", "VILLAGE_ACCOUNTANT", "FAMILY_LAWYER"]
+          },
+          "issue_date": { "type": "string" },
+          "key_claims": { "type": "object" }
+        }
+      }
+    },
+    "discrepancies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["discrepancy_id", "category", "severity", "summary", "conflicting_sources", "remediation_action"],
+        "properties": {
+          "discrepancy_id": { "type": "string" },
+          "category": {
+            "type": "string",
+            "enum": [
+              "UNMUTATED_DECEASED_PATTADAR",
+              "AREA_EXTENT_DRIFT",
+              "NAME_SPELLING_MISMATCH",
+              "ABSENT_CO_HEIR_UNPARTITIONED",
+              "UNRELEASED_MORTGAGE_ENCUMBRANCE",
+              "SURVEY_RESURVEY_CORRELATION_GAP",
+              "BOUNDARY_NEIGHBOR_CONFLICT",
+              "UNREGISTERED_CHAIN_TRANSFER",
+              "UNAUTHORIZED_GPA_OR_PARTIAL_SALE",
+              "INFORMAL_CREDIT_PRESSURE",
+              "RIVAL_OWNERSHIP_CLAIM_COURT",
+              "MISSING_HEIR_BRANCH"
+            ]
+          },
+          "severity": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
+          "resolution_track": {
+            "type": "string",
+            "enum": ["ADMINISTRATIVE_OR_CONSENSUAL", "REVENUE_AUTHORITY_DECISION", "CIVIL_COURT_MATTER"]
+          },
+          "summary": { "type": "string" },
+          "conflicting_sources": { "type": "array", "items": { "type": "string" } },
+          "remediation_action": { "type": "string" }
+        }
+      }
+    },
+    "readiness_assessment": {
+      "type": "object",
+      "properties": {
+        "overall_status": { "type": "string" },
+        "fair_sale_readiness": { "type": "string" },
+        "inheritance_readiness": { "type": "string" },
+        "bank_pledge_readiness": { "type": "string" },
+        "dispute_delay_risk": { "type": "string" },
+        "resolution_path": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "expected_outcome": {
+      "type": "object",
+      "required": ["discrepancy_count", "collateral_status", "bankability_score", "temenos_collateral_bridge"],
+      "properties": {
+        "discrepancy_count": { "type": "integer", "minimum": 0 },
+        "collateral_status": { "type": "string", "enum": ["COLLATERAL_ELIGIBLE", "COLLATERAL_HOLD", "COLLATERAL_REJECT"] },
+        "bankability_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "temenos_collateral_bridge": {
+          "type": "object",
+          "required": ["collateralDecision", "riskGrade", "ltvCapPercent", "blockingConditions"],
+          "properties": {
+            "collateralDecision": { "type": "string", "enum": ["ELIGIBLE", "HOLD", "REJECT"] },
+            "riskGrade": { "type": "string" },
+            "ltvCapPercent": { "type": "number" },
+            "blockingConditions": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    }
+  }
+}

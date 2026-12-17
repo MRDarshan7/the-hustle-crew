@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tangled-land-records.local/schemas/gemini_document_extraction.schema.json",
+  "title": "GeminiLandDocumentExtraction",
+  "description": "Structured extraction schema produced by the Gemini multimodal document-parsing agent for each land record artifact.",
+  "type": "object",
+  "required": ["source_file", "document_type", "language_detected", "extracted_fields", "anomalies_observed"],
+  "properties": {
+    "source_file": { "type": "string" },
+    "document_type": {
+      "type": "string",
+      "enum": [
+        "SALE_DEED",
+        "PATTA_CHITTA",
+        "VAO_ADANGAL",
+        "ENCUMBRANCE_CERTIFICATE",
+        "FMB_SKETCH",
+        "LEGAL_HEIR_CERT",
+        "FAMILY_KOORCHIT",
+        "PRIVATE_SALE_MEMO",
+        "DEATH_CERTIFICATE",
+        "MONEYLENDER_NOTICE",
+        "LAWYER_NOTICE",
+        "CIVIL_SUIT_SUMMONS"
+      ]
+    },
+    "language_detected": { "type": "array", "items": { "type": "string" } },
+    "extracted_fields": {
+      "type": "object",
+      "properties": {
+        "document_number": { "type": ["string", "null"] },
+        "registration_date": { "type": ["string", "null"] },
+        "sro_name": { "type": ["string", "null"] },
+        "patta_number": { "type": ["string", "null"] },
+        "survey_numbers": { "type": "array", "items": { "type": "string" } },
+        "old_survey_numbers": { "type": "array", "items": { "type": "string" } },
+        "resurvey_numbers": { "type": "array", "items": { "type": "string" } },
+        "extent": {
+          "type": "object",
+          "properties": {
+            "raw_text": { "type": ["string", "null"] },
+            "acres": { "type": ["number", "null"] },
+            "hectares": { "type": ["number", "null"] }
+          }
+        },
+        "parties": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": { "type": "string" },
+              "name": { "type": "string" },
+              "father_or_spouse_name": { "type": ["string", "null"] },
+              "status_note": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "boundaries_nsew": {
+          "type": "object",
+          "properties": {
+            "north": { "type": ["string", "null"] },
+            "south": { "type": ["string", "null"] },
+            "east": { "type": ["string", "null"] },
+            "west": { "type": ["string", "null"] }
+          }
+        },
+        "encumbrance_entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "doc_no_year": { "type": "string" },
+              "nature": { "type": "string" },
+              "executant": { "type": "string" },
+              "claimant": { "type": "string" },
+              "amount_inr": { "type": ["number", "null"] },
+              "discharge_recorded": { "type": "boolean" }
+            }
+          }
+        },
+        "handwritten_margin_notes": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "anomalies_observed": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "extraction_confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+  }
+}

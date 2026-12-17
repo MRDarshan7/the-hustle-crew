@@ -1,0 +1,45 @@
+{
+  "bridgeVersion": "1.0.0",
+  "targetSystem": "Temenos Transact / Origination Collateral Management",
+  "caseReference": "BUNDLE_A_UNPARTITIONED_ESTATE",
+  "loanApplicationId": "TEM-LOS-2026-08419",
+  "collateralAssessment": {
+    "collateralId": "COL-TN-TAMBARAM-142-3B",
+    "collateralType": "AGRICULTURAL_SEMI_URBAN_LAND",
+    "collateralStatus": "COLLATERAL_HOLD",
+    "bankabilityScore": 34,
+    "riskTier": "HIGH_RISK_HOLD",
+    "eligibleLtvPercent": 0,
+    "evaluatedExtentAcres": 1.33,
+    "deedExtentAcres": 1.40,
+    "valuationHoldReason": "Unpartitioned ancestral title with deceased pattadar, absent co-heir, area drift, and uncancelled cooperative mortgage"
+  },
+  "detectedDiscrepancyFlags": [
+    {
+      "code": "TN_PATTA_DECEASED_PATTADAR",
+      "severity": "CRITICAL",
+      "detail": "Patta No. 814 stands in deceased owner K. Subramaniyan without legal heir mutation."
+    },
+    {
+      "code": "TN_AREA_DRIFT_SURVEY_VS_DEED",
+      "severity": "HIGH",
+      "detail": "Sale Deed 1482/1994 recites 1.40 Acres; Taluk Patta 814 records 1.33 Acres (-0.07 Acres drift)."
+    },
+    {
+      "code": "TN_PATTADAR_NAME_VARIANT",
+      "severity": "MEDIUM",
+      "detail": "Deed spells 'K. Subramanian' whereas Patta 814 spells 'K. Subramaniyan'."
+    },
+    {
+      "code": "TN_UNPARTITIONED_COHEIR_ABSENT",
+      "severity": "CRITICAL",
+      "detail": "VAO margin note confirms 2012 oral family split; 1 of 4 legal heirs is absent/non-signatory and EC lacks a registered partition deed."
+    }
+  ],
+  "collateralCureChecklist": [
+    "Obtain registered Partition Deed or Release Deed executed by all 4 legal heirs per Legal Heirship Certificate.",
+    "Complete Patta transfer/mutation in Taluk revenue records and reconcile name spelling.",
+    "Commission Taluk Surveyor FMB measurement to reconcile 1.40 vs 1.33 Acre discrepancy.",
+    "Register Discharge Receipt for 2008 Cooperative Society mortgage reflected in EC."
+  ]
+}

@@ -1,0 +1,344 @@
+{
+  "bundle_id": "bundle_d_heavily_entangled_estate",
+  "case_name": "Heavily Entangled Ancestral Estate \u2014 19-Year Unmutated Title, Unregistered Chain Sale, GPA, Moneylender & Civil Suit",
+  "case_type": "HEAVILY_ENTANGLED_DISPUTED",
+  "language_detected": [
+    "ta",
+    "en"
+  ],
+  "jurisdiction": {
+    "state": "Tamil Nadu",
+    "district": "Tiruvallur",
+    "taluk": "Poonamallee",
+    "village": "Kuthambakkam",
+    "sro": "SRO Kundrathur"
+  },
+  "loan_application_context": {
+    "applicant_name": "V. Murugan",
+    "requested_loan_inr": 4500000,
+    "loan_purpose": "Collateralized Term Loan / Debt Consolidation",
+    "temenos_product_code": "TEM-TERM-SEC-04"
+  },
+  "canonical_property": {
+    "old_survey_number": "64/2",
+    "survey_number": "108/3A",
+    "patta_number": "412",
+    "extent_acres": 2.14,
+    "deed_extent_acres": 2.25,
+    "adangal_extent_acres": 2.1,
+    "extent_hectares": 0.866,
+    "boundaries": {
+      "north": "CONFLICT: 1983 Deed recites S.No. 64/1 (A. Gopalakrishnan) vs FMB & VAO record S.No. 109/1 (Irrigation Canal / Vaikkal)",
+      "south": "Panchayat Cart Track",
+      "east": "CONFLICT: 1983 Deed recites S.No. 65/3 (M. Rangasamy) vs FMB shows S.No. 108/3B (Disputed Fence / R. Karthikeyan) & 2017 Memo says Road",
+      "west": "S.No. 108/2 (Old 64/3) Odai / Stream"
+    }
+  },
+  "legal_heirs": [
+    {
+      "name": "V. Murugan",
+      "relationship": "Eldest Son",
+      "status": "LIVING_RESIDENT",
+      "consent_obtained": true
+    },
+    {
+      "name": "V. Kumar",
+      "relationship": "Younger Son",
+      "status": "LIVING_RESIDENT",
+      "consent_obtained": true
+    },
+    {
+      "name": "V. Lakshmi",
+      "relationship": "Daughter",
+      "status": "LIVING_ABSENT_DOMESTIC",
+      "consent_obtained": false,
+      "notes": "Settled in Bengaluru; omitted from 2010 Koorchit, 2014 GPA, and 2026 Advocate Notice."
+    },
+    {
+      "name": "V. Senthil",
+      "relationship": "Son",
+      "status": "LIVING_ABSENT_OVERSEAS",
+      "consent_obtained": false,
+      "notes": "Working in Dubai, UAE; omitted from 2010 Koorchit, 2014 GPA, and 2026 Advocate Notice."
+    },
+    {
+      "name": "S. Divya",
+      "relationship": "Granddaughter (Branch of predeceased son V. Shanmugam)",
+      "status": "LIVING_ABSENT_DOMESTIC",
+      "consent_obtained": false,
+      "notes": "Settled in Madurai; omitted heir branch."
+    }
+  ],
+  "documents": [
+    {
+      "filename": "01_sro_sale_deed_1983_faded_scan.pdf",
+      "doc_type": "SALE_DEED",
+      "holder_silo": "DOCUMENT_WRITER_SUBREGISTRAR",
+      "issue_date": "1983-03-11",
+      "key_claims": {
+        "doc_no": "742/1983",
+        "vendee": "P. Velayutham",
+        "old_survey_no": "64/2",
+        "extent_acres": 2.25
+      }
+    },
+    {
+      "filename": "02_taluk_patta_chitta_2025_unmutated.pdf",
+      "doc_type": "PATTA_CHITTA",
+      "holder_silo": "TALUK_OFFICE",
+      "issue_date": "2025-12-19",
+      "key_claims": {
+        "patta_no": "412",
+        "pattadar": "P. Velayudam",
+        "resurvey_no": "108/3A",
+        "extent_acres": 2.14,
+        "kist_inr": 180.0,
+        "mutated": false
+      }
+    },
+    {
+      "filename": "03_vao_adangal_tamil_only_2025.png",
+      "doc_type": "VAO_ADANGAL",
+      "holder_silo": "VILLAGE_ACCOUNTANT",
+      "issue_date": "2025-12-22",
+      "key_claims": {
+        "language": "ta_only",
+        "owner_deceased_year": 2007,
+        "extent_acres": 2.1,
+        "unpaid_kist_inr": 540,
+        "rival_claimant": "R. Karthikeyan"
+      }
+    },
+    {
+      "filename": "04_subregistrar_ec_1980_2026.pdf",
+      "doc_type": "ENCUMBRANCE_CERTIFICATE",
+      "holder_silo": "DOCUMENT_WRITER_SUBREGISTRAR",
+      "issue_date": "2026-04-14",
+      "key_claims": {
+        "active_mortgage_doc": "1105/1998",
+        "active_gpa_doc": "2219/2014",
+        "partition_deed_found": false
+      }
+    },
+    {
+      "filename": "05_fmb_boundary_sketch_worn.png",
+      "doc_type": "FMB_SKETCH",
+      "holder_silo": "TALUK_OFFICE",
+      "issue_date": "2025-12-19",
+      "key_claims": {
+        "resurvey_no": "108/3A",
+        "extent_acres": 2.14,
+        "north_neighbor": "109/1 Canal",
+        "east_neighbor": "108/3B Disputed Fence"
+      }
+    },
+    {
+      "filename": "06_unregistered_chain_koorchit_and_sale_memo.png",
+      "doc_type": "UNREGISTERED_CHAIN_MEMO",
+      "holder_silo": "FAMILY_LAWYER",
+      "issue_date": "2017-06-22",
+      "key_claims": {
+        "koorchit_year": 2010,
+        "sale_memo_year": 2017,
+        "partial_extent_acres": 0.45,
+        "cash_inr": 900000,
+        "buyer": "R. Karthikeyan"
+      }
+    },
+    {
+      "filename": "07_death_cert_and_moneylender_notice.pdf",
+      "doc_type": "DEATH_CERT_AND_PRIVATE_NOTICE",
+      "holder_silo": "FAMILY_LAWYER",
+      "issue_date": "2026-09-04",
+      "key_claims": {
+        "death_date": "2007-06-18",
+        "lender": "K. Thirumalai Finance",
+        "principal_inr": 650000,
+        "interest_pa_pct": 36
+      }
+    },
+    {
+      "filename": "08_lawyer_notice_and_rival_claim_suit.pdf",
+      "doc_type": "LAWYER_NOTICE_AND_CIVIL_SUIT",
+      "holder_silo": "FAMILY_LAWYER",
+      "issue_date": "2026-10-12",
+      "key_claims": {
+        "suit_no": "O.S. 184/2025",
+        "tahsildar_ref": "Na.Ka. 418/2025/A2",
+        "proposed_sellers_count": 2
+      }
+    }
+  ],
+  "discrepancies": [
+    {
+      "discrepancy_id": "DISC-D-01",
+      "category": "UNMUTATED_DECEASED_PATTADAR",
+      "severity": "CRITICAL",
+      "resolution_track": "REVENUE_AUTHORITY_DECISION",
+      "summary": "19-year unmutated deceased pattadar: P. Velayutham died on 18-06-2007, yet 2025 Patta No. 412 still stands in his name without legal heir mutation.",
+      "conflicting_sources": [
+        "02_taluk_patta_chitta_2025_unmutated.pdf",
+        "03_vao_adangal_tamil_only_2025.png",
+        "07_death_cert_and_moneylender_notice.pdf"
+      ],
+      "remediation_action": "Obtain formal Legal Heirship Certificate covering all 5 heirs/branches and await Tahsildar mutation order post-enquiry."
+    },
+    {
+      "discrepancy_id": "DISC-D-02",
+      "category": "SURVEY_RESURVEY_CORRELATION_GAP",
+      "severity": "HIGH",
+      "resolution_track": "REVENUE_AUTHORITY_DECISION",
+      "summary": "Unbridged Old Survey No. 64/2 (1983 Sale Deed) vs Resurvey No. 108/3A (2025 Patta, VAO Adangal, FMB) with no A-Register correlation certificate.",
+      "conflicting_sources": [
+        "01_sro_sale_deed_1983_faded_scan.pdf",
+        "02_taluk_patta_chitta_2025_unmutated.pdf",
+        "05_fmb_boundary_sketch_worn.png"
+      ],
+      "remediation_action": "Obtain certified A-Register Old-to-New Survey Correlation Statement from Poonamallee Taluk Office."
+    },
+    {
+      "discrepancy_id": "DISC-D-03",
+      "category": "AREA_EXTENT_DRIFT",
+      "severity": "HIGH",
+      "resolution_track": "REVENUE_AUTHORITY_DECISION",
+      "summary": "Three-way extent conflict: 2.25 Acres (1983 Sale Deed) vs 2.14 Acres (2025 Patta & FMB) vs 2.10 Acres (2025 Tamil VAO Adangal), plus 0.45-acre informal carve-out.",
+      "conflicting_sources": [
+        "01_sro_sale_deed_1983_faded_scan.pdf",
+        "02_taluk_patta_chitta_2025_unmutated.pdf",
+        "03_vao_adangal_tamil_only_2025.png"
+      ],
+      "remediation_action": "Conduct Taluk Surveyor measurement under TN Survey & Boundaries Act, 1923 once stay is lifted."
+    },
+    {
+      "discrepancy_id": "DISC-D-04",
+      "category": "NAME_SPELLING_MISMATCH",
+      "severity": "MEDIUM",
+      "resolution_track": "ADMINISTRATIVE_OR_CONSENSUAL",
+      "summary": "Transliteration mismatch: 'P. Velayutham' in 1983 Sale Deed, EC & Death Cert vs 'P. Velayudam' in 2025 Patta No. 412.",
+      "conflicting_sources": [
+        "01_sro_sale_deed_1983_faded_scan.pdf",
+        "02_taluk_patta_chitta_2025_unmutated.pdf",
+        "07_death_cert_and_moneylender_notice.pdf"
+      ],
+      "remediation_action": "File sworn identity affidavit reconciling English spelling during Tahsildar mutation proceedings."
+    },
+    {
+      "discrepancy_id": "DISC-D-05",
+      "category": "MISSING_HEIR_BRANCH",
+      "severity": "CRITICAL",
+      "resolution_track": "CIVIL_COURT_MATTER",
+      "summary": "3 of 5 legal heirs omitted across 2010 Koorchit, 2014 GPA, and 2026 Draft Advocate Notice: V. Lakshmi (Bengaluru, domestic absent), V. Senthil (Dubai, overseas absent), and S. Divya (Madurai, granddaughter via predeceased son V. Shanmugam).",
+      "conflicting_sources": [
+        "06_unregistered_chain_koorchit_and_sale_memo.png",
+        "04_subregistrar_ec_1980_2026.pdf",
+        "08_lawyer_notice_and_rival_claim_suit.pdf"
+      ],
+      "remediation_action": "Join all 5 Class-I heirs/branches in a registered Partition Deed or final Civil Court partition decree."
+    },
+    {
+      "discrepancy_id": "DISC-D-06",
+      "category": "BOUNDARY_NEIGHBOR_CONFLICT",
+      "severity": "CRITICAL",
+      "resolution_track": "REVENUE_AUTHORITY_DECISION",
+      "summary": "Multi-boundary conflict: North recites S.No. 64/1 (A. Gopalakrishnan) in 1983 Deed vs S.No. 109/1 (Irrigation Canal) in FMB & VAO; East recites S.No. 65/3 (M. Rangasamy) vs FMB 108/3B (Disputed Fence) vs 2017 Memo 'Road'.",
+      "conflicting_sources": [
+        "01_sro_sale_deed_1983_faded_scan.pdf",
+        "05_fmb_boundary_sketch_worn.png",
+        "03_vao_adangal_tamil_only_2025.png",
+        "06_unregistered_chain_koorchit_and_sale_memo.png"
+      ],
+      "remediation_action": "Resolve boundary demarcation via Taluk Head Surveyor enquiry (Na.Ka. 418/2025/A2) and Civil Court."
+    },
+    {
+      "discrepancy_id": "DISC-D-07",
+      "category": "UNRELEASED_MORTGAGE_ENCUMBRANCE",
+      "severity": "CRITICAL",
+      "resolution_track": "ADMINISTRATIVE_OR_CONSENSUAL",
+      "summary": "Uncancelled 1998 Simple Mortgage (Doc 1105/1998) to Poonamallee Agricultural Co-op Society (Rs. 1,20,000/-) with no Discharge Receipt in EC, plus Rs. 540/- unpaid kist arrears.",
+      "conflicting_sources": [
+        "04_subregistrar_ec_1980_2026.pdf",
+        "03_vao_adangal_tamil_only_2025.png"
+      ],
+      "remediation_action": "Settle cooperative society dues, register Discharge Receipt at SRO Kundrathur, and pay Rs. 540 kist arrears."
+    },
+    {
+      "discrepancy_id": "DISC-D-08",
+      "category": "UNAUTHORIZED_GPA_OR_PARTIAL_SALE",
+      "severity": "CRITICAL",
+      "resolution_track": "CIVIL_COURT_MATTER",
+      "summary": "Uncancelled 2014 General Power of Attorney (Doc 2219/2014) to broker S. Gunasekaran executed by only 2 of 5 heirs without authority over co-heirs' shares.",
+      "conflicting_sources": [
+        "04_subregistrar_ec_1980_2026.pdf",
+        "08_lawyer_notice_and_rival_claim_suit.pdf"
+      ],
+      "remediation_action": "Revoke/cancel registered GPA Doc 2219/2014 at SRO Kundrathur before any valid conveyance."
+    },
+    {
+      "discrepancy_id": "DISC-D-09",
+      "category": "UNREGISTERED_CHAIN_TRANSFER",
+      "severity": "CRITICAL",
+      "resolution_track": "CIVIL_COURT_MATTER",
+      "summary": "Unregistered 2010 Koorchit and 2017 hand-to-hand cash sale memo (Rs. 9,00,000/- for 0.45 Acres NE corner) from V. Murugan to R. Karthikeyan lack stamp registration and co-heir consent.",
+      "conflicting_sources": [
+        "06_unregistered_chain_koorchit_and_sale_memo.png",
+        "04_subregistrar_ec_1980_2026.pdf"
+      ],
+      "remediation_action": "Adjudicate validity/refund/settlement of the unregistered 2017 sale memo inside O.S. No. 184/2025."
+    },
+    {
+      "discrepancy_id": "DISC-D-10",
+      "category": "INFORMAL_CREDIT_PRESSURE",
+      "severity": "HIGH",
+      "resolution_track": "ADMINISTRATIVE_OR_CONSENSUAL",
+      "summary": "2026 private moneylender demand notice (K. Thirumalai Finance) claiming Rs. 6,50,000/- principal + 36% p.a. interest with physical custody pledge of 1983 deed copy.",
+      "conflicting_sources": [
+        "07_death_cert_and_moneylender_notice.pdf"
+      ],
+      "remediation_action": "Obtain formal payoff ledger, redeem custody of 1983 deed documents, and settle under TN Prohibition of Charging Exorbitant Interest Act guidelines."
+    },
+    {
+      "discrepancy_id": "DISC-D-11",
+      "category": "RIVAL_OWNERSHIP_CLAIM_COURT",
+      "severity": "CRITICAL",
+      "resolution_track": "CIVIL_COURT_MATTER",
+      "summary": "Active civil litigation (O.S. No. 184/2025, Sub-Court Poonamallee) and stayed revenue enquiry (Na.Ka. 418/2025/A2) by rival claimant R. Karthikeyan over 0.45 Acres NE portion.",
+      "conflicting_sources": [
+        "08_lawyer_notice_and_rival_claim_suit.pdf",
+        "05_fmb_boundary_sketch_worn.png",
+        "03_vao_adangal_tamil_only_2025.png"
+      ],
+      "remediation_action": "Final title and possession must be determined by Sub-Court Poonamallee (O.S. 184/2025) and Tahsildar revenue order."
+    }
+  ],
+  "readiness_assessment": {
+    "overall_status": "AUTHORITY_ESCALATION_REQUIRED",
+    "fair_sale_readiness": "BLOCKED",
+    "inheritance_readiness": "BLOCKED",
+    "bank_pledge_readiness": "REJECTED",
+    "dispute_delay_risk": "CRITICAL_HIGH",
+    "resolution_path": [
+      "Escalate to Civil Court (O.S. No. 184/2025, Sub-Court Poonamallee) & Tahsildar Enquiry (Na.Ka. 418/2025/A2) for rival claim and boundary adjudication.",
+      "Implead/obtain formal participation of all 5 Class-I heirs/branches (including V. Lakshmi in Bengaluru, V. Senthil in Dubai, and S. Divya in Madurai).",
+      "Cancel unrevoked 2014 GPA (Doc 2219/2014) and discharge 1998 Cooperative Society mortgage (Doc 1105/1998) + pay Rs. 540 kist arrears.",
+      "Redeem 1983 deed custody from private lender (K. Thirumalai Finance) and obtain Taluk Surveyor A-Register correlation (64/2 -> 108/3A)."
+    ]
+  },
+  "expected_outcome": {
+    "discrepancy_count": 11,
+    "collateral_status": "COLLATERAL_REJECT",
+    "bankability_score": 16,
+    "temenos_collateral_bridge": {
+      "collateralDecision": "REJECT",
+      "riskGrade": "E-REJECT",
+      "ltvCapPercent": 0,
+      "blockingConditions": [
+        "Active civil suit (O.S. 184/2025) & stayed Tahsildar enquiry (Na.Ka. 418/2025/A2)",
+        "19-year unmutated deceased owner (P. Velayutham died 2007) with 3 omitted heirs/branches",
+        "Unregistered 2010 Koorchit & 2017 partial sale memo (0.45 Ac) to rival claimant",
+        "Uncancelled 2014 GPA by 2 sons & uncancelled 1998 cooperative mortgage",
+        "Old Survey 64/2 vs Resurvey 108/3A correlation gap & North/East boundary conflicts",
+        "Private moneylender 36% p.a. demand & deed custody pledge"
+      ]
+    }
+  }
+}
