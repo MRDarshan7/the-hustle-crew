@@ -100,6 +100,25 @@ def _infer_death_year_fallback(extractions: List[GeminiLandDocumentExtraction]) 
     return None
 
 
+def _canonical_doc_sort_key(ext: GeminiLandDocumentExtraction) -> Tuple[Tuple[int, int, int], str, str]:
+    raw_date = (ext.extracted_fields.registration_date or "").strip()
+    parsed = (9999, 99, 99)
+    m_dmy = re.match(r"^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$", raw_date)
+    m_ymd = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$", raw_date)
+    if m_dmy:
+        parsed = (int(m_dmy.group(3)), int(m_dmy.group(2)), int(m_dmy.group(1)))
+    elif m_ymd:
+        parsed = (int(m_ymd.group(1)), int(m_ymd.group(2)), int(m_ymd.group(3)))
+    return (parsed, ext.document_type.value, ext.source_file)
+
+
+def sort_extractions_canonically(
+    extractions: List[GeminiLandDocumentExtraction],
+) -> List[GeminiLandDocumentExtraction]:
+    """Return documents in deterministic chronological/type order independent of upload sequence."""
+    return sorted(extractions, key=_canonical_doc_sort_key)
+
+
 class TitleLineageBuilder:
     """Agent 2 implementation using Gemini Pro (with Groq text failover)."""
 
@@ -117,9 +136,10 @@ class TitleLineageBuilder:
         extractions: List[GeminiLandDocumentExtraction],
     ) -> Tuple[TitleLineageGraph, List[SpellingCluster]]:
         """Build chronological title lineage graph, years_unmutated, and co-heir records."""
+        ordered_extractions = sort_extractions_canonically(extractions)
         neutral_payload = [
             ext.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
-            for ext in extractions
+            for ext in ordered_extractions
         ]
         prompt = (
             f"Case Reference: {case_id}\n"
@@ -134,10 +154,11 @@ class TitleLineageBuilder:
             system_instruction=_LINEAGE_SYSTEM_INSTRUCTION,
             gemini_model=self.settings.GEMINI_PRO_MODEL,
             groq_model=self.settings.GROQ_MODEL,
+            thinking_level="MEDIUM",
             stage="agent2:lineage_graph",
         )
 
-        death_year = synthesized.owner_death_year or _infer_death_year_fallback(extractions)
+        death_year = synthesized.owner_death_year or _infer_death_year_fallback(ordered_extractions)
         years_unmutated: Optional[int] = None
         if death_year is not None and synthesized.patta_mutated is False:
             years_unmutated = max(0, CURRENT_ASSESSMENT_YEAR - death_year)

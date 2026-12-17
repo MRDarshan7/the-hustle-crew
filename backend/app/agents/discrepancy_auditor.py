@@ -24,7 +24,7 @@ from ..schemas import (
     SiloType,
     TitleLineageGraph,
 )
-from .lineage_graph import SpellingCluster
+from .lineage_graph import SpellingCluster, sort_extractions_canonically
 from .silo_extractor import map_document_type_to_silo
 
 EXTENT_DRIFT_TOLERANCE_ACRES = 0.01
@@ -517,13 +517,14 @@ class CrossRegisterDiscrepancyAuditor:
         spelling_clusters: Optional[List[SpellingCluster]] = None,
         display_labels: Optional[Dict[str, str]] = None,
     ) -> Tuple[List[SiloCompleteness], RegisterComparisonMatrix, List[DiscrepancyItem]]:
-        det = run_deterministic_audit_checks(extractions, lineage_graph)
+        ordered_extractions = sort_extractions_canonically(extractions)
+        det = run_deterministic_audit_checks(ordered_extractions, lineage_graph)
 
         prompt_payload = {
             "case_id": case_id,
             "extractions": [
                 e.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
-                for e in extractions
+                for e in ordered_extractions
             ],
             "lineage_graph": lineage_graph.model_dump(
                 mode="json", exclude_none=True, exclude_defaults=True
@@ -545,6 +546,7 @@ class CrossRegisterDiscrepancyAuditor:
             system_instruction=_AUDITOR_SYSTEM_INSTRUCTION,
             gemini_model=self.settings.GEMINI_PRO_MODEL,
             groq_model=self.settings.GROQ_MODEL,
+            thinking_level="MEDIUM",
             stage="agent3:discrepancy_auditor",
         )
 

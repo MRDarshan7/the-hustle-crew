@@ -10,6 +10,7 @@ import asyncio
 import json
 import mimetypes
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -182,6 +183,7 @@ class LLMRouter:
         ]
         self._gemini_cursor = 0
         self._groq_cursor = 0
+        self._lock = threading.Lock()
 
         self.last_provider_used: Optional[str] = None
         self.last_key_slot: Optional[str] = None
@@ -193,33 +195,47 @@ class LLMRouter:
     ) -> Optional[KeySlotState]:
         if not slots:
             return None
-        now = self._time_fn()
-        start = getattr(self, cursor_attr) % len(slots)
-        for offset in range(len(slots)):
-            idx = (start + offset) % len(slots)
-            slot = slots[idx]
-            if slot.is_available(now):
-                setattr(self, cursor_attr, (idx + 1) % len(slots))
-                return slot
+        with self._lock:
+            now = self._time_fn()
+            start = getattr(self, cursor_attr) % len(slots)
+            for offset in range(len(slots)):
+                idx = (start + offset) % len(slots)
+                slot = slots[idx]
+                if slot.is_available(now):
+                    setattr(self, cursor_attr, (idx + 1) % len(slots))
+                    return slot
         return None
 
     def _mark_cooldown(self, slot: KeySlotState, exc: Exception) -> None:
         duration = _classify_cooldown_seconds(exc)
-        slot.cooldown_until = self._time_fn() + duration
-        slot.last_error = f"{type(exc).__name__}"
+        with self._lock:
+            slot.cooldown_until = self._time_fn() + duration
+            slot.last_error = f"{type(exc).__name__}"
 
     def _record_meta(self, meta: CallMetadata) -> None:
-        self.last_provider_used = meta.provider
-        self.last_key_slot = meta.key_slot
-        self.last_model_used = meta.model
-        if meta.stage:
-            self.stage_trace[meta.stage] = {
-                "provider": meta.provider,
-                "key_slot": meta.key_slot,
-                "model": meta.model,
-                "latency_ms": meta.latency_ms,
-                "fallback_used": meta.fallback_used,
-            }
+        with self._lock:
+            self.last_provider_used = meta.provider
+            self.last_key_slot = meta.key_slot
+            self.last_model_used = meta.model
+            if meta.stage:
+                self.stage_trace[meta.stage] = {
+                    "provider": meta.provider,
+                    "key_slot": meta.key_slot,
+                    "model": meta.model,
+                    "latency_ms": meta.latency_ms,
+                    "fallback_used": meta.fallback_used,
+                }
+
+    @staticmethod
+    def _is_thinking_unsupported_error(exc: Exception) -> bool:
+        low = f"{type(exc).__name__}: {exc}".lower()
+        return "thinking" in low and (
+            "400" in low
+            or "invalid" in low
+            or "unsupported" in low
+            or "not supported" in low
+            or "unknown" in low
+        )
 
     def _call_gemini_sync(
         self,
@@ -229,26 +245,50 @@ class LLMRouter:
         contents: List[Any],
         model_cls: Type[T],
         system_instruction: Optional[str] = None,
-        temperature: float = 0.0,
         thinking_level: Optional[str] = None,
     ) -> T:
         client = self._gemini_client_factory(slot.api_key)
-        config_kwargs: Dict[str, Any] = {
+        base_kwargs: Dict[str, Any] = {
             "response_mime_type": "application/json",
             "response_schema": model_cls,
-            "temperature": temperature,
             "system_instruction": system_instruction,
         }
-        if thinking_level and "gemini-3" in model_name:
-            config_kwargs["thinking_config"] = types.ThinkingConfig(
-                thinking_level=thinking_level
-            )
-        config = types.GenerateContentConfig(**config_kwargs)
-        response = client.models.generate_content(
-            model=model_name,
-            contents=contents,
-            config=config,
+        supports_thinking = bool(
+            thinking_level and ("gemini-3" in model_name or "gemini-4" in model_name)
         )
+        candidate_levels: List[Optional[str]] = []
+        if supports_thinking and thinking_level:
+            candidate_levels.append(thinking_level)
+            if thinking_level != "LOW":
+                candidate_levels.append("LOW")
+            if thinking_level != "MINIMAL":
+                candidate_levels.append("MINIMAL")
+        candidate_levels.append(None)
+
+        response = None
+        last_thinking_exc: Optional[Exception] = None
+        for lvl in candidate_levels:
+            config_kwargs = dict(base_kwargs)
+            if lvl is not None:
+                config_kwargs["thinking_config"] = types.ThinkingConfig(
+                    thinking_level=lvl
+                )
+            config = types.GenerateContentConfig(**config_kwargs)
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=config,
+                )
+                break
+            except Exception as exc:
+                if lvl is not None and self._is_thinking_unsupported_error(exc):
+                    last_thinking_exc = exc
+                    continue
+                raise
+
+        if response is None and last_thinking_exc is not None:
+            raise last_thinking_exc
         raw_text = getattr(response, "text", None) or ""
         if not raw_text:
             raise LLMRouterError(f"Empty response from Gemini model '{model_name}'.")
@@ -284,7 +324,7 @@ class LLMRouter:
                 "model": model_name,
                 "messages": msgs,
                 "temperature": temperature,
-                "max_tokens": 3500,
+                "max_tokens": 4500,
             }
             if use_json_format:
                 payload["response_format"] = {"type": "json_object"}
@@ -344,7 +384,7 @@ class LLMRouter:
         model_name: Optional[str] = None,
         dpi: int = 190,
         max_pdf_pages: int = 8,
-        temperature: float = 0.0,
+        thinking_level: Optional[str] = "LOW",
         stage: Optional[str] = None,
     ) -> T:
         """Execute multimodal PDF/image extraction using Gemini keys only."""
@@ -373,8 +413,7 @@ class LLMRouter:
                     contents=contents,
                     model_cls=model_cls,
                     system_instruction=system_instruction,
-                    temperature=temperature,
-                    thinking_level="MINIMAL",
+                    thinking_level=thinking_level,
                 )
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 self._record_meta(
@@ -407,7 +446,7 @@ class LLMRouter:
         system_instruction: Optional[str] = None,
         gemini_model: Optional[str] = None,
         groq_model: Optional[str] = None,
-        temperature: float = 0.0,
+        thinking_level: Optional[str] = "LOW",
         stage: Optional[str] = None,
     ) -> T:
         """Execute structured text generation: Gemini primary -> Groq failover."""
@@ -428,8 +467,7 @@ class LLMRouter:
                     contents=[prompt],
                     model_cls=model_cls,
                     system_instruction=system_instruction,
-                    temperature=temperature,
-                    thinking_level="LOW",
+                    thinking_level=thinking_level,
                 )
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 self._record_meta(
@@ -462,7 +500,6 @@ class LLMRouter:
                     prompt=prompt,
                     model_cls=model_cls,
                     system_instruction=system_instruction,
-                    temperature=temperature,
                 )
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 self._record_meta(
@@ -497,7 +534,7 @@ class LLMRouter:
         model_name: Optional[str] = None,
         dpi: int = 190,
         max_pdf_pages: int = 8,
-        temperature: float = 0.0,
+        thinking_level: Optional[str] = "LOW",
         stage: Optional[str] = None,
     ) -> T:
         return await asyncio.to_thread(
@@ -509,7 +546,7 @@ class LLMRouter:
             model_name=model_name,
             dpi=dpi,
             max_pdf_pages=max_pdf_pages,
-            temperature=temperature,
+            thinking_level=thinking_level,
             stage=stage,
         )
 
@@ -521,7 +558,7 @@ class LLMRouter:
         system_instruction: Optional[str] = None,
         gemini_model: Optional[str] = None,
         groq_model: Optional[str] = None,
-        temperature: float = 0.0,
+        thinking_level: Optional[str] = "LOW",
         stage: Optional[str] = None,
     ) -> T:
         return await asyncio.to_thread(
@@ -531,6 +568,6 @@ class LLMRouter:
             system_instruction=system_instruction,
             gemini_model=gemini_model,
             groq_model=groq_model,
-            temperature=temperature,
+            thinking_level=thinking_level,
             stage=stage,
         )

@@ -132,6 +132,7 @@ class CurePlannerAndDrafter:
             system_instruction=_CURE_SYSTEM_INSTRUCTION,
             gemini_model=self.settings.GEMINI_PRO_MODEL,
             groq_model=self.settings.GROQ_MODEL,
+            thinking_level="LOW",
             stage="agent4:cure_planner",
         )
 

@@ -124,6 +124,7 @@ class SiloDocumentExtractor:
             system_instruction=_EXTRACTOR_SYSTEM_INSTRUCTION,
             model_name=self.settings.GEMINI_FLASH_MODEL,
             dpi=190,
+            thinking_level="LOW",
             stage=f"agent1:{neutral_alias}",
         )
 
