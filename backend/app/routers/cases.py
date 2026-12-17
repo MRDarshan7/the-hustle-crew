@@ -1,16 +1,18 @@
 """REST routes for Landtitle AI bundles, cases, uploads, 5-agent pipeline, co-heirs, cures, and readiness."""
 
 import json
+import mimetypes
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi.responses import FileResponse
 
 from .. import db
 from ..agents.orchestrator import PipelineOrchestrator
 from ..agents.readiness_scorer import is_authority_resolution_evidence
-from ..config import Settings, get_settings
+from ..config import PROJECT_ROOT, Settings, get_settings
 from ..llm_client import LLMQuotaExhaustedError
 from ..privacy import build_neutral_doc_alias, neutral_bundle_label, neutral_display_label
 from ..schemas import (
@@ -23,6 +25,8 @@ from ..schemas import (
     CaseDocumentRecord,
     CaseStatus,
     CaseSummary,
+    CoHeirCreateRequest,
+    CoHeirCreateResponse,
     CoHeirDiscussionUpdate,
     CureEventCreate,
     CureEventRecord,
@@ -86,10 +90,14 @@ def _infer_silo(doc_type: Optional[str], gt_entry: Optional[Dict[str, Any]] = No
     return mapping.get(doc_type or "")
 
 
-def _build_static_url(bundle_id: Optional[str], filename: str) -> Optional[str]:
-    if not bundle_id:
-        return None
-    return f"/static/bundles/{bundle_id}/{filename}"
+def _build_doc_preview_url(
+    case_id: str, bundle_id: Optional[str], doc: Dict[str, Any]
+) -> Optional[str]:
+    if bundle_id:
+        return f"/static/bundles/{bundle_id}/{doc['filename']}"
+    if doc.get("id") is not None:
+        return f"/api/cases/{case_id}/documents/{doc['id']}/file"
+    return None
 
 
 def _load_bundle_ground_truth(bundle_dir: Path) -> Optional[Dict[str, Any]]:
@@ -170,7 +178,7 @@ def _hydrate_case_detail(settings: Settings, case_row: Dict[str, Any]) -> CaseDe
             display_label=doc["display_label"],
             silo=doc["silo"],
             file_path=doc["file_path"],
-            static_url=_build_static_url(bundle_id, doc["filename"]),
+            static_url=_build_doc_preview_url(case_id, bundle_id, doc),
             sha256=doc["sha256"],
             document_type=doc["document_type"],
             extraction=doc["extraction"],
@@ -514,7 +522,7 @@ def list_case_documents(
             display_label=d["display_label"],
             silo=d["silo"],
             file_path=d["file_path"],
-            static_url=_build_static_url(bundle_id, d["filename"]),
+            static_url=_build_doc_preview_url(case_id, bundle_id, d),
             sha256=d["sha256"],
             document_type=d["document_type"],
             extraction=d["extraction"],
@@ -524,6 +532,62 @@ def list_case_documents(
         )
         for d in docs
     ]
+
+
+@router.get("/cases/{case_id}/documents/{doc_id}/file")
+def stream_case_document_file(
+    case_id: str,
+    doc_id: int,
+    settings: Settings = Depends(get_settings),
+) -> FileResponse:
+    """Safely stream an uploaded PDF/PNG file from uploads/<case_id>/ (or bundle fallback)."""
+    case_row = _require_case(settings, case_id)
+    docs = db.list_case_documents(settings.resolved_database_path, case_id)
+    target_doc = next((d for d in docs if d["id"] == doc_id), None)
+    if target_doc is None or not target_doc.get("file_path"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document '{doc_id}' not found for case '{case_id}'.",
+        )
+
+    raw_path = Path(target_doc["file_path"])
+    resolved_path = (
+        raw_path.resolve() if raw_path.is_absolute() else (PROJECT_ROOT / raw_path).resolve()
+    )
+
+    uploads_case_dir = (settings.resolved_uploads_dir / case_id).resolve()
+    bundles_dir = settings.resolved_bundles_dir.resolve()
+    in_uploads = resolved_path.is_relative_to(uploads_case_dir)
+    in_bundles = bool(case_row.get("bundle_id")) and resolved_path.is_relative_to(bundles_dir)
+
+    if not (in_uploads or in_bundles):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: document path falls outside allowed case directory.",
+        )
+
+    if not resolved_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document artifact '{target_doc['neutral_alias']}' is missing on disk.",
+        )
+
+    mime_type, _ = mimetypes.guess_type(str(resolved_path))
+    if not mime_type:
+        mime_type = {
+            ".pdf": "application/pdf",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+        }.get(resolved_path.suffix.lower(), "application/octet-stream")
+
+    return FileResponse(
+        path=str(resolved_path),
+        media_type=mime_type,
+        filename=target_doc["neutral_alias"],
+        content_disposition_type="inline",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -607,6 +671,43 @@ def list_case_co_heirs(
     _require_case(settings, case_id)
     rows = db.list_co_heirs(settings.resolved_database_path, case_id)
     return [LegalHeirRecord.model_validate(row) for row in rows]
+
+
+@router.post(
+    "/cases/{case_id}/co-heirs",
+    response_model=CoHeirCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def add_missing_co_heir(
+    case_id: str,
+    payload: CoHeirCreateRequest,
+    settings: Settings = Depends(get_settings),
+) -> CoHeirCreateResponse:
+    """Manually report a missing co-heir omitted from documents and recompute Agent 5 readiness."""
+    db_path = settings.resolved_database_path
+    _require_case(settings, case_id)
+
+    created = db.create_co_heir_record(
+        db_path,
+        case_id=case_id,
+        name=payload.name.strip(),
+        relationship=payload.relationship.strip(),
+        status=payload.status.value,
+        consent_obtained=False,
+        discussion_status="NOT_CONTACTED",
+        estimated_share_label=payload.estimated_share_label,
+        preferred_language=payload.preferred_language,
+        notes=payload.notes,
+    )
+
+    readiness: Optional[TitleReadinessAssessment] = None
+    if db.get_latest_audit_result(db_path, case_id) is not None:
+        readiness = PipelineOrchestrator(settings=settings).recompute_readiness(case_id)
+
+    return CoHeirCreateResponse(
+        heir=LegalHeirRecord.model_validate(created),
+        readiness=readiness,
+    )
 
 
 @router.patch("/cases/{case_id}/co-heirs/{heir_id}", response_model=LegalHeirRecord)

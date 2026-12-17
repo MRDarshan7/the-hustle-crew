@@ -6,7 +6,7 @@ arrays so Phase 2 can pass them directly into `google-genai`'s `response_schema`
 """
 
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -320,6 +320,20 @@ class CoHeirDiscussionUpdate(BaseModel):
     discussion_summary_en: Optional[str] = None
     discussion_summary_ta: Optional[str] = None
     notes: Optional[str] = None
+
+
+class CoHeirCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1)
+    relationship: str = Field(..., min_length=1)
+    status: HeirStatus
+    estimated_share_label: Optional[str] = None
+    preferred_language: Literal["en", "ta"] = "ta"
+    notes: Optional[str] = None
+
+
+class CoHeirCreateResponse(BaseModel):
+    heir: LegalHeirRecord
+    readiness: Optional["TitleReadinessAssessment"] = None
 
 
 class TitleLineageNode(BaseModel):

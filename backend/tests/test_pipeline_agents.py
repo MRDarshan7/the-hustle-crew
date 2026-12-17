@@ -616,3 +616,83 @@ def test_api_court_cure_guard_and_petition_download(
         assert "# Dossier" in dl.text
 
     get_settings.cache_clear()
+
+
+def test_manual_add_co_heir_and_upload_file_stream_security(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "coheir_stream.db"
+    uploads_dir = tmp_path / "uploads"
+    monkeypatch.setenv("DATABASE_PATH", str(db_file))
+    monkeypatch.setenv("UPLOADS_DIR", str(uploads_dir))
+    monkeypatch.setenv("GEMINI_API_KEYS", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("GROQ_API_KEYS", "")
+    get_settings.cache_clear()
+
+    tiny_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+    app = create_app()
+    with TestClient(app) as client:
+        up = client.post(
+            "/api/cases/upload",
+            data={"case_name": "Custom Upload Case"},
+            files=[("files", ("scan.png", tiny_png, "image/png"))],
+        )
+        assert up.status_code == 201
+        case_data = up.json()
+        case_id = case_data["case_id"]
+        doc = case_data["documents"][0]
+        assert doc["static_url"] == f"/api/cases/{case_id}/documents/{doc['id']}/file"
+
+        # Stream uploaded file safely
+        stream_resp = client.get(doc["static_url"])
+        assert stream_resp.status_code == 200
+        assert stream_resp.headers["content-type"].startswith("image/png")
+        assert stream_resp.content == tiny_png
+
+        # Seed clean audit -> score 96 READY, then manually report omitted overseas co-heir
+        audit = AuditResultPayload(
+            audit_id="AUD-UP",
+            case_id=case_id,
+            discrepancy_count=0,
+            discrepancies=[],
+            cure_actions=[],
+            created_at="2026-12-17T00:00:00Z",
+        )
+        db.save_audit_result(
+            db_file,
+            case_id=case_id,
+            pipeline_mode="TEST",
+            discrepancy_count=0,
+            audit_payload=audit.model_dump(mode="json"),
+        )
+        add_heir = client.post(
+            f"/api/cases/{case_id}/co-heirs",
+            json={
+                "name": "K. Malathi",
+                "relationship": "Sister",
+                "status": "LIVING_ABSENT_OVERSEAS",
+                "estimated_share_label": "1/3 undivided share",
+                "preferred_language": "ta",
+                "notes": "Omitted from koorchit; residing in Singapore.",
+            },
+        )
+        assert add_heir.status_code == 201
+        body = add_heir.json()
+        assert body["heir"]["discussion_status"] == "NOT_CONTACTED"
+        assert body["heir"]["consent_obtained"] is False
+        assert body["readiness"]["overall_status"] == "BLOCKED_HOLD"
+        assert body["readiness"]["title_readiness_score"] < 96
+
+        # Path traversal guard: tampering file_path outside uploads/<case_id> must return 403
+        outside_file = tmp_path / "secret.png"
+        outside_file.write_bytes(tiny_png)
+        with db.get_connection(db_file) as conn:
+            conn.execute(
+                "UPDATE case_documents SET file_path = ? WHERE id = ?",
+                (str(outside_file), doc["id"]),
+            )
+        blocked = client.get(doc["static_url"])
+        assert blocked.status_code == 403
+
+    get_settings.cache_clear()
