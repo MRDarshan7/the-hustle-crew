@@ -70,10 +70,22 @@ export default function App() {
 
   const handleOpenBundle = async (bundleId: string) => {
     setErrorBanner(null);
-    setIsRunningPipeline(true);
     setRunningCaseId(null);
     try {
-      const created = await createBlindCaseFromBundle(bundleId);
+      const created = await createBlindCaseFromBundle(bundleId, {
+        reuseExisting: useCachedRun,
+      });
+      if (
+        useCachedRun &&
+        created.current_stage === "DONE" &&
+        created.latest_readiness != null
+      ) {
+        setActiveCase(created);
+        await refreshLists();
+        navigate("locker");
+        return;
+      }
+      setIsRunningPipeline(true);
       setRunningCaseId(created.case_id);
       const analyzed = await runCasePipeline(created.case_id, {
         useCache: useCachedRun,
