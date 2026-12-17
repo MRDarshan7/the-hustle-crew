@@ -64,10 +64,15 @@ def create_app() -> FastAPI:
             "status": "ok" if db_ok else "degraded",
             "app": settings.APP_NAME,
             "version": settings.APP_VERSION,
-            "phase": "phase_1_5_scaffold",
             "db_status": "ok" if db_ok else "error",
             "bundle_count": bundle_count,
-            "gemini_configured": bool(settings.GEMINI_API_KEY),
+            "gemini_configured": settings.gemini_configured,
+            "groq_configured": settings.groq_configured,
+            "gemini_keys_count": len(settings.gemini_keys_list),
+            "groq_keys_count": len(settings.groq_keys_list),
+            "gemini_flash_model": settings.GEMINI_FLASH_MODEL,
+            "gemini_pro_model": settings.GEMINI_PRO_MODEL,
+            "groq_model": settings.GROQ_MODEL,
         }
 
     @application.get("/api/health", tags=["system"])

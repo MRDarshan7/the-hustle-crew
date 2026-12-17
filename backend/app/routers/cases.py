@@ -1,14 +1,17 @@
-"""Phase 1.5 REST routes for Landtitle AI bundles, cases, uploads, co-heirs, audits, and readiness."""
+"""REST routes for Landtitle AI bundles, cases, uploads, 5-agent pipeline, co-heirs, cures, and readiness."""
 
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 
 from .. import db
+from ..agents.orchestrator import PipelineOrchestrator
+from ..agents.readiness_scorer import is_authority_resolution_evidence
 from ..config import Settings, get_settings
+from ..llm_client import LLMQuotaExhaustedError
 from ..privacy import build_neutral_doc_alias, neutral_bundle_label, neutral_display_label
 from ..schemas import (
     AuditResultPayload,
@@ -23,9 +26,11 @@ from ..schemas import (
     CoHeirDiscussionUpdate,
     CureEventCreate,
     CureEventRecord,
+    CureStatus,
     DocumentType,
     LegalHeirRecord,
     RegisterComparisonMatrix,
+    ResolutionTrack,
     SiloType,
     TitleReadinessAssessment,
 )
@@ -259,7 +264,7 @@ def get_bundle_detail(
 
 
 # ---------------------------------------------------------------------------
-# Case Lifecycle & Multi-File Upload
+# Case Lifecycle, Blind Bundle Intake & Multi-File Upload
 # ---------------------------------------------------------------------------
 
 
@@ -268,6 +273,50 @@ def list_cases(settings: Settings = Depends(get_settings)) -> List[CaseSummary]:
     """Return all cases persisted in SQLite."""
     rows = db.list_cases(settings.resolved_database_path)
     return [CaseSummary.model_validate(row) for row in rows]
+
+
+@router.post("/cases/from-bundle/{bundle_id}", response_model=CaseDetail, status_code=status.HTTP_201_CREATED)
+def create_blind_case_from_bundle(
+    bundle_id: str,
+    case_name: Optional[str] = Query(default=None),
+    settings: Settings = Depends(get_settings),
+) -> CaseDetail:
+    """Create a blind case from a bundle using neutral aliases only (never loads ground_truth.json)."""
+    bundle_dir = settings.resolved_bundles_dir / bundle_id
+    if not bundle_dir.is_dir():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Bundle '{bundle_id}' not found.",
+        )
+
+    db_path = settings.resolved_database_path
+    case_row = db.create_case(
+        db_path,
+        case_name=case_name or neutral_bundle_label(bundle_id),
+        bundle_id=bundle_id,
+        status=CaseStatus.CREATED.value,
+    )
+
+    artifacts = sorted(
+        p
+        for p in bundle_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in SUPPORTED_ARTIFACT_SUFFIXES
+    )
+    for idx, artifact in enumerate(artifacts, start=1):
+        sha256 = db.compute_file_sha256(artifact)
+        db.upsert_case_document(
+            db_path,
+            case_id=case_row["case_id"],
+            filename=artifact.name,
+            neutral_alias=build_neutral_doc_alias(idx, artifact.suffix),
+            display_label=neutral_display_label(bundle_id, idx, None),
+            silo=None,
+            file_path=str(artifact.relative_to(settings.resolved_bundles_dir.parent.parent)),
+            sha256=sha256,
+            document_type=None,
+        )
+
+    return _hydrate_case_detail(settings, case_row)
 
 
 @router.post("/cases", response_model=CaseDetail, status_code=status.HTTP_201_CREATED)
@@ -478,18 +527,46 @@ def list_case_documents(
 
 
 # ---------------------------------------------------------------------------
-# Pipeline Execution Stub, Audit, Register Matrix, Co-Heirs, Cures, Readiness & Petitions
+# Live 5-Agent Pipeline Execution, Audit, Matrix, Co-Heirs, Cures, Readiness & Petitions
 # ---------------------------------------------------------------------------
 
 
-@router.post("/cases/{case_id}/run", status_code=status.HTTP_501_NOT_IMPLEMENTED)
-def run_case_pipeline(case_id: str, settings: Settings = Depends(get_settings)) -> Dict[str, str]:
-    """Phase 1.5 stub endpoint for triggering the 5-agent Gemini pipeline."""
+@router.post("/cases/{case_id}/run", response_model=CaseDetail)
+async def run_case_pipeline(
+    case_id: str,
+    use_cache: bool = Query(default=True),
+    force_reextract: bool = Query(default=False),
+    settings: Settings = Depends(get_settings),
+) -> CaseDetail:
+    """Execute the live 5-agent Landtitle AI pipeline for a case."""
     _require_case(settings, case_id)
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Live multi-agent pipeline (Agents 1-5) will be wired in Phase 2 once API keys are configured.",
-    )
+
+    if not settings.gemini_configured and not settings.groq_configured:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="No LLM API keys configured (GEMINI_API_KEYS / GROQ_API_KEYS).",
+        )
+
+    orchestrator = PipelineOrchestrator(settings=settings)
+    try:
+        await orchestrator.run_case(
+            case_id,
+            use_cache=use_cache,
+            force_reextract=force_reextract,
+        )
+    except LLMQuotaExhaustedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+    updated_row = _require_case(settings, case_id)
+    return _hydrate_case_detail(settings, updated_row)
 
 
 @router.get("/cases/{case_id}/audit", response_model=AuditResultPayload)
@@ -539,10 +616,11 @@ def update_case_co_heir(
     payload: CoHeirDiscussionUpdate,
     settings: Settings = Depends(get_settings),
 ) -> LegalHeirRecord:
-    """Update co-heir consent, discussion status, estimated share, or notes."""
+    """Update co-heir consent/discussion status and auto-recompute Agent 5 readiness."""
+    db_path = settings.resolved_database_path
     _require_case(settings, case_id)
     updated = db.update_co_heir_record(
-        settings.resolved_database_path,
+        db_path,
         case_id=case_id,
         heir_id=heir_id,
         updates=payload.model_dump(exclude_unset=True),
@@ -552,6 +630,13 @@ def update_case_co_heir(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Co-heir '{heir_id}' not found in case '{case_id}'.",
         )
+
+    if (
+        (payload.consent_obtained is not None or payload.discussion_status is not None)
+        and db.get_latest_audit_result(db_path, case_id) is not None
+    ):
+        PipelineOrchestrator(settings=settings).recompute_readiness(case_id)
+
     return LegalHeirRecord.model_validate(updated)
 
 
@@ -575,9 +660,32 @@ def record_case_cure(
     payload: CureEventCreate,
     settings: Settings = Depends(get_settings),
 ) -> CureEventRecord:
-    """Persist a cure event for a case and transition status to CURE_IN_PROGRESS."""
+    """Persist a cure event, enforce Civil Court resolution guard, and recompute Agent 5."""
     db_path = settings.resolved_database_path
     _require_case(settings, case_id)
+
+    latest_audit_row = db.get_latest_audit_result(db_path, case_id)
+    if latest_audit_row is not None and payload.status_after in (
+        CureStatus.COMPLETED,
+        CureStatus.WAIVED,
+    ):
+        audit_payload = AuditResultPayload.model_validate(latest_audit_row["audit_payload"])
+        cure_to_disc = {c.cure_id: c.discrepancy_id for c in audit_payload.cure_actions}
+        target_disc_id = payload.discrepancy_id or cure_to_disc.get(payload.cure_id)
+        disc_map = {d.discrepancy_id: d for d in audit_payload.discrepancies}
+        target_disc = disc_map.get(target_disc_id) if target_disc_id else None
+        if (
+            target_disc is not None
+            and target_disc.resolution_track == ResolutionTrack.CIVIL_COURT_MATTER
+            and not is_authority_resolution_evidence(payload.evidence_note)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    "Civil Court matters cannot be auto-cleared without citing a formal "
+                    "court decree, order, settlement, or authority reference in 'evidence_note'."
+                ),
+            )
 
     event = db.create_cure_event(
         db_path,
@@ -589,7 +697,12 @@ def record_case_cure(
         actor=payload.actor,
         evidence_note=payload.evidence_note,
     )
-    db.update_case_status(db_path, case_id, CaseStatus.CURE_IN_PROGRESS.value)
+
+    if latest_audit_row is not None:
+        PipelineOrchestrator(settings=settings).recompute_readiness(case_id)
+    else:
+        db.update_case_status(db_path, case_id, CaseStatus.CURE_IN_PROGRESS.value)
+
     return CureEventRecord.model_validate(event)
 
 
@@ -608,13 +721,14 @@ def get_title_readiness(
     return TitleReadinessAssessment.model_validate(row["assessment"])
 
 
-@router.get("/cases/{case_id}/petitions/{petition_type}", response_model=CaseArtifactRecord)
+@router.get("/cases/{case_id}/petitions/{petition_type}")
 def get_case_petition(
     case_id: str,
     petition_type: str,
+    download: bool = Query(default=False),
     settings: Settings = Depends(get_settings),
-) -> CaseArtifactRecord:
-    """Return a drafted Revenue Authority petition or Civil Court escalation brief."""
+) -> Any:
+    """Return a drafted Revenue Authority petition or Civil Court dossier (JSON or Markdown download)."""
     _require_case(settings, case_id)
     artifact = db.get_latest_case_artifact(
         settings.resolved_database_path, case_id, petition_type
@@ -624,4 +738,13 @@ def get_case_petition(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No drafted petition artifact of type '{petition_type}' found for case '{case_id}'.",
         )
-    return CaseArtifactRecord.model_validate(artifact)
+    record = CaseArtifactRecord.model_validate(artifact)
+    if download:
+        return Response(
+            content=record.content_markdown,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{petition_type}.md"'
+            },
+        )
+    return record
