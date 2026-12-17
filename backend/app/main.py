@@ -28,8 +28,8 @@ def create_app() -> FastAPI:
         title=settings.APP_NAME,
         version=settings.APP_VERSION,
         description=(
-            "Phase 1 backend scaffold for Landtitle AI — Tamil Nadu Tangled Land Records "
-            "and Temenos Transact / Origination Collateral Management pre-processor."
+            "Phase 1.5 backend scaffold for Landtitle AI — Tamil Nadu Tangled Land Record "
+            "Unifier & 3-Pillar Title Readiness Assistant (Fair Sale, Proper Inheritance, Bank Pledge)."
         ),
         lifespan=lifespan,
     )
@@ -52,16 +52,31 @@ def create_app() -> FastAPI:
 
     application.include_router(cases_router.router)
 
-    @application.get("/health", tags=["system"])
-    def health_check() -> Dict[str, Any]:
+    def _health_payload() -> Dict[str, Any]:
+        resolved_bundles = settings.resolved_bundles_dir
+        bundle_count = (
+            sum(1 for entry in resolved_bundles.iterdir() if entry.is_dir())
+            if resolved_bundles.is_dir()
+            else 0
+        )
+        db_ok = db.check_db_health(settings.resolved_database_path)
         return {
-            "status": "ok",
+            "status": "ok" if db_ok else "degraded",
             "app": settings.APP_NAME,
             "version": settings.APP_VERSION,
-            "phase": "phase_1_scaffold",
-            "gemini_key_configured": bool(settings.GEMINI_API_KEY),
-            "bundles_dir_present": settings.resolved_bundles_dir.is_dir(),
+            "phase": "phase_1_5_scaffold",
+            "db_status": "ok" if db_ok else "error",
+            "bundle_count": bundle_count,
+            "gemini_configured": bool(settings.GEMINI_API_KEY),
         }
+
+    @application.get("/api/health", tags=["system"])
+    def api_health_check() -> Dict[str, Any]:
+        return _health_payload()
+
+    @application.get("/health", tags=["system"])
+    def health_check() -> Dict[str, Any]:
+        return _health_payload()
 
     return application
 

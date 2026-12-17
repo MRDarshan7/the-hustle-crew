@@ -1,25 +1,33 @@
-"""Phase 1 REST routes for Landtitle AI bundles, cases, documents, audits, and cures."""
+"""Phase 1.5 REST routes for Landtitle AI bundles, cases, uploads, co-heirs, audits, and readiness."""
 
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
 from .. import db
 from ..config import Settings, get_settings
+from ..privacy import build_neutral_doc_alias, neutral_bundle_label, neutral_display_label
 from ..schemas import (
     AuditResultPayload,
+    BundleDocumentSummary,
     BundleSummary,
+    CaseArtifactRecord,
     CaseCreateRequest,
     CaseDetail,
     CaseDocumentRecord,
     CaseStatus,
     CaseSummary,
+    CoHeirDiscussionUpdate,
     CureEventCreate,
     CureEventRecord,
     DocumentType,
-    TemenosCollateralBridgePayload,
+    LegalHeirRecord,
+    RegisterComparisonMatrix,
+    SiloType,
+    TitleReadinessAssessment,
 )
 
 router = APIRouter(prefix="/api", tags=["cases"])
@@ -27,9 +35,9 @@ router = APIRouter(prefix="/api", tags=["cases"])
 SUPPORTED_ARTIFACT_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
 
 
-def _infer_document_type(filename: str, gt_docs: Dict[str, str]) -> Optional[str]:
-    if filename in gt_docs:
-        return gt_docs[filename]
+def _infer_document_type(filename: str, gt_docs: Dict[str, Dict[str, Any]]) -> Optional[str]:
+    if filename in gt_docs and gt_docs[filename].get("doc_type"):
+        return gt_docs[filename]["doc_type"]
     lower = filename.lower()
     if "sale_deed" in lower:
         return DocumentType.SALE_DEED.value
@@ -46,6 +54,33 @@ def _infer_document_type(filename: str, gt_docs: Dict[str, str]) -> Optional[str
     return None
 
 
+def _infer_silo(doc_type: Optional[str], gt_entry: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    if gt_entry and gt_entry.get("holder_silo"):
+        return gt_entry["holder_silo"]
+    mapping = {
+        "SALE_DEED": SiloType.DOCUMENT_WRITER_SUBREGISTRAR.value,
+        "ENCUMBRANCE_CERTIFICATE": SiloType.DOCUMENT_WRITER_SUBREGISTRAR.value,
+        "PATTA_CHITTA": SiloType.TALUK_OFFICE.value,
+        "FMB_SKETCH": SiloType.TALUK_OFFICE.value,
+        "VAO_ADANGAL": SiloType.VILLAGE_ACCOUNTANT.value,
+        "LEGAL_HEIR_CERT": SiloType.TALUK_OFFICE.value,
+        "UNREGISTERED_KOORCHIT": SiloType.FAMILY_LAWYER.value,
+        "FAMILY_KOORCHIT": SiloType.FAMILY_LAWYER.value,
+        "LAWYER_SCRUTINY_SLIP": SiloType.FAMILY_LAWYER.value,
+        "LAWYER_SCRUTINY_NOTE": SiloType.FAMILY_LAWYER.value,
+        "UNREGISTERED_CHAIN_MEMO": SiloType.FAMILY_LAWYER.value,
+        "PRIVATE_SALE_MEMO": SiloType.FAMILY_LAWYER.value,
+        "DEATH_CERTIFICATE": SiloType.FAMILY_LAWYER.value,
+        "DEATH_AND_MONEYLENDER_NOTICE": SiloType.FAMILY_LAWYER.value,
+        "DEATH_CERT_AND_PRIVATE_NOTICE": SiloType.FAMILY_LAWYER.value,
+        "MONEYLENDER_NOTICE": SiloType.FAMILY_LAWYER.value,
+        "LAWYER_NOTICE": SiloType.FAMILY_LAWYER.value,
+        "CIVIL_SUIT_SUMMONS": SiloType.FAMILY_LAWYER.value,
+        "LAWYER_NOTICE_AND_CIVIL_SUIT": SiloType.FAMILY_LAWYER.value,
+    }
+    return mapping.get(doc_type or "")
+
+
 def _build_static_url(bundle_id: Optional[str], filename: str) -> Optional[str]:
     if not bundle_id:
         return None
@@ -59,33 +94,104 @@ def _load_bundle_ground_truth(bundle_dir: Path) -> Optional[Dict[str, Any]]:
     return json.loads(gt_path.read_text(encoding="utf-8"))
 
 
+def _extract_financial_context(gt: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not gt:
+        return None
+    raw_ctx = gt.get("loan_application_context")
+    if not isinstance(raw_ctx, dict):
+        return None
+    product_code = raw_ctx.get("product_code") or next(
+        (v for k, v in raw_ctx.items() if k.endswith("_product_code")),
+        None,
+    )
+    return {
+        "applicant_name": raw_ctx.get("applicant_name", ""),
+        "requested_loan_inr": raw_ctx.get("requested_loan_inr"),
+        "loan_purpose": raw_ctx.get("loan_purpose"),
+        "product_code": product_code,
+    }
+
+
+def _build_bundle_summary(bundle_dir: Path) -> BundleSummary:
+    bundle_id = bundle_dir.name
+    gt = _load_bundle_ground_truth(bundle_dir)
+    gt_docs = {
+        d["filename"]: d
+        for d in (gt.get("documents", []) if gt else [])
+        if "filename" in d
+    }
+    artifact_files = sorted(
+        p
+        for p in bundle_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in SUPPORTED_ARTIFACT_SUFFIXES
+    )
+
+    doc_summaries: List[BundleDocumentSummary] = []
+    for idx, artifact in enumerate(artifact_files, start=1):
+        gt_entry = gt_docs.get(artifact.name)
+        doc_type = _infer_document_type(artifact.name, gt_docs)
+        silo = _infer_silo(doc_type, gt_entry)
+        doc_summaries.append(
+            BundleDocumentSummary(
+                neutral_alias=build_neutral_doc_alias(idx, artifact.suffix),
+                display_label=neutral_display_label(bundle_id, idx, doc_type),
+                silo=silo,
+                doc_type=doc_type,
+                static_url=f"/static/bundles/{bundle_id}/{artifact.name}",
+            )
+        )
+
+    return BundleSummary(
+        bundle_id=bundle_id,
+        display_name=neutral_bundle_label(bundle_id),
+        jurisdiction=gt.get("jurisdiction") if gt else None,
+        document_count=len(doc_summaries),
+        documents=doc_summaries,
+    )
+
+
 def _hydrate_case_detail(settings: Settings, case_row: Dict[str, Any]) -> CaseDetail:
     db_path = settings.resolved_database_path
     case_id = case_row["case_id"]
     bundle_id = case_row.get("bundle_id")
 
     raw_docs = db.list_case_documents(db_path, case_id)
-    documents: List[CaseDocumentRecord] = []
-    for doc in raw_docs:
-        documents.append(
-            CaseDocumentRecord(
-                id=doc["id"],
-                case_id=doc["case_id"],
-                filename=doc["filename"],
-                file_path=doc["file_path"],
-                static_url=_build_static_url(bundle_id, doc["filename"]),
-                file_sha256=doc["file_sha256"],
-                document_type=doc["document_type"],
-                extraction=doc["extraction"],
-                cache_hit=doc["cache_hit"],
-                created_at=doc["created_at"],
-            )
+    documents = [
+        CaseDocumentRecord(
+            id=doc["id"],
+            case_id=doc["case_id"],
+            filename=doc["filename"],
+            neutral_alias=doc["neutral_alias"],
+            display_label=doc["display_label"],
+            silo=doc["silo"],
+            file_path=doc["file_path"],
+            static_url=_build_static_url(bundle_id, doc["filename"]),
+            sha256=doc["sha256"],
+            document_type=doc["document_type"],
+            extraction=doc["extraction"],
+            family_summary=doc["family_summary"],
+            cache_hit=doc["cache_hit"],
+            created_at=doc["created_at"],
         )
+        for doc in raw_docs
+    ]
+
+    co_heirs = [
+        LegalHeirRecord.model_validate(row)
+        for row in db.list_co_heirs(db_path, case_id)
+    ]
 
     latest_audit_row = db.get_latest_audit_result(db_path, case_id)
     latest_audit: Optional[AuditResultPayload] = None
     if latest_audit_row is not None:
         latest_audit = AuditResultPayload.model_validate(latest_audit_row["audit_payload"])
+
+    latest_readiness_row = db.get_latest_readiness_assessment(db_path, case_id)
+    latest_readiness: Optional[TitleReadinessAssessment] = None
+    if latest_readiness_row is not None:
+        latest_readiness = TitleReadinessAssessment.model_validate(
+            latest_readiness_row["assessment"]
+        )
 
     cure_rows = db.list_cure_events(db_path, case_id)
     cure_events = [CureEventRecord.model_validate(row) for row in cure_rows]
@@ -97,56 +203,64 @@ def _hydrate_case_detail(settings: Settings, case_row: Dict[str, Any]) -> CaseDe
         case_type=case_row.get("case_type"),
         status=case_row["status"],
         jurisdiction=case_row.get("jurisdiction"),
-        loan_application_context=case_row.get("loan_application_context"),
+        financial_context=case_row.get("financial_context"),
         canonical_property=case_row.get("canonical_property"),
         language_detected=case_row.get("language_detected", []),
         documents=documents,
+        co_heirs=co_heirs,
         latest_audit=latest_audit,
+        latest_readiness=latest_readiness,
         cure_events=cure_events,
         created_at=case_row["created_at"],
         updated_at=case_row["updated_at"],
     )
 
 
+def _require_case(settings: Settings, case_id: str) -> Dict[str, Any]:
+    case_row = db.get_case(settings.resolved_database_path, case_id)
+    if case_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Case '{case_id}' not found.",
+        )
+    return case_row
+
+
+# ---------------------------------------------------------------------------
+# Bundles Discovery (Neutral Labels, No Leaked Ground-Truth Answers)
+# ---------------------------------------------------------------------------
+
+
 @router.get("/bundles", response_model=List[BundleSummary])
 def list_available_bundles(settings: Settings = Depends(get_settings)) -> List[BundleSummary]:
-    """List read-only synthetic land record bundles under data/bundles/."""
+    """List read-only case bundles under data/bundles/ with neutral display labels."""
     bundles_dir = settings.resolved_bundles_dir
     if not bundles_dir.is_dir():
         return []
+    return [
+        _build_bundle_summary(entry)
+        for entry in sorted(bundles_dir.iterdir())
+        if entry.is_dir()
+    ]
 
-    summaries: List[BundleSummary] = []
-    for entry in sorted(bundles_dir.iterdir()):
-        if not entry.is_dir():
-            continue
 
-        artifact_files = sorted(
-            p.name
-            for p in entry.iterdir()
-            if p.is_file() and p.suffix.lower() in SUPPORTED_ARTIFACT_SUFFIXES
+@router.get("/bundles/{bundle_id}", response_model=BundleSummary)
+def get_bundle_detail(
+    bundle_id: str, settings: Settings = Depends(get_settings)
+) -> BundleSummary:
+    """Return neutral bundle metadata and static file URLs without ground-truth answers."""
+    bundle_dir = settings.resolved_bundles_dir / bundle_id
+    if not bundle_dir.is_dir():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Bundle '{bundle_id}' not found.",
         )
-        gt = _load_bundle_ground_truth(entry)
-        gt_summary: Optional[Dict[str, Any]] = None
-        if gt is not None:
-            expected = gt.get("expected_outcome", {})
-            gt_summary = {
-                "discrepancy_count": expected.get("discrepancy_count"),
-                "collateral_status": expected.get("collateral_status"),
-                "bankability_score": expected.get("bankability_score"),
-            }
+    return _build_bundle_summary(bundle_dir)
 
-        summaries.append(
-            BundleSummary(
-                bundle_id=entry.name,
-                case_name=gt.get("case_name", entry.name) if gt else entry.name,
-                case_type=gt.get("case_type") if gt else None,
-                jurisdiction=gt.get("jurisdiction") if gt else None,
-                document_files=artifact_files,
-                has_ground_truth=gt is not None,
-                ground_truth_summary=gt_summary,
-            )
-        )
-    return summaries
+
+# ---------------------------------------------------------------------------
+# Case Lifecycle & Multi-File Upload
+# ---------------------------------------------------------------------------
 
 
 @router.get("/cases", response_model=List[CaseSummary])
@@ -161,7 +275,7 @@ def create_case(
     payload: CaseCreateRequest,
     settings: Settings = Depends(get_settings),
 ) -> CaseDetail:
-    """Create a case, optionally ingesting file metadata & SHA-256 hashes from a bundle."""
+    """Create a case, optionally registering documents & co-heir context from a bundle."""
     db_path = settings.resolved_database_path
     bundle_dir: Optional[Path] = None
     gt: Optional[Dict[str, Any]] = None
@@ -175,7 +289,10 @@ def create_case(
             )
         gt = _load_bundle_ground_truth(bundle_dir)
 
-    case_name = payload.case_name or (gt.get("case_name") if gt else None) or payload.bundle_id
+    case_name = (
+        payload.case_name
+        or (neutral_bundle_label(payload.bundle_id) if payload.bundle_id else None)
+    )
     if not case_name:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -188,10 +305,10 @@ def create_case(
         if payload.jurisdiction
         else (gt.get("jurisdiction") if gt else None)
     )
-    loan_context = (
-        payload.loan_application_context.model_dump()
-        if payload.loan_application_context
-        else (gt.get("loan_application_context") if gt else None)
+    financial_context = (
+        payload.financial_context.model_dump()
+        if payload.financial_context
+        else _extract_financial_context(gt)
     )
     canonical_property = (
         payload.canonical_property.model_dump()
@@ -207,41 +324,116 @@ def create_case(
         case_type=case_type,
         status=CaseStatus.CREATED.value,
         jurisdiction=jurisdiction,
-        loan_context=loan_context,
+        financial_context=financial_context,
         canonical_property=canonical_property,
         language_detected=language_detected,
     )
 
     if bundle_dir is not None:
-        gt_doc_types = {
-            d["filename"]: d.get("doc_type")
+        gt_docs = {
+            d["filename"]: d
             for d in (gt.get("documents", []) if gt else [])
-            if "filename" in d and d.get("doc_type")
+            if "filename" in d
         }
-        for artifact in sorted(bundle_dir.iterdir()):
-            if artifact.is_file() and artifact.suffix.lower() in SUPPORTED_ARTIFACT_SUFFIXES:
-                sha256 = db.compute_file_sha256(artifact)
-                db.upsert_case_document(
-                    db_path,
-                    case_id=case_row["case_id"],
-                    filename=artifact.name,
-                    file_path=str(artifact.relative_to(settings.resolved_bundles_dir.parent.parent)),
-                    file_sha256=sha256,
-                    document_type=_infer_document_type(artifact.name, gt_doc_types),
-                )
+        artifacts = sorted(
+            p
+            for p in bundle_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in SUPPORTED_ARTIFACT_SUFFIXES
+        )
+        for idx, artifact in enumerate(artifacts, start=1):
+            sha256 = db.compute_file_sha256(artifact)
+            doc_type = _infer_document_type(artifact.name, gt_docs)
+            silo = _infer_silo(doc_type, gt_docs.get(artifact.name))
+            db.upsert_case_document(
+                db_path,
+                case_id=case_row["case_id"],
+                filename=artifact.name,
+                neutral_alias=build_neutral_doc_alias(idx, artifact.suffix),
+                display_label=neutral_display_label(payload.bundle_id, idx, doc_type),
+                silo=silo,
+                file_path=str(artifact.relative_to(settings.resolved_bundles_dir.parent.parent)),
+                sha256=sha256,
+                document_type=doc_type,
+            )
+
+        for heir in (gt.get("legal_heirs", []) if gt else []):
+            db.create_co_heir_record(
+                db_path,
+                case_id=case_row["case_id"],
+                name=heir["name"],
+                relationship=heir["relationship"],
+                status=heir["status"],
+                consent_obtained=bool(heir.get("consent_obtained", False)),
+                discussion_status="CONSENTED" if heir.get("consent_obtained") else "NOT_CONTACTED",
+                notes=heir.get("notes"),
+            )
+
+    return _hydrate_case_detail(settings, case_row)
+
+
+@router.post("/cases/upload", response_model=CaseDetail, status_code=status.HTTP_201_CREATED)
+async def upload_case_documents(
+    files: List[UploadFile] = File(...),
+    case_name: Optional[str] = Form(default=None),
+    settings: Settings = Depends(get_settings),
+) -> CaseDetail:
+    """Create a case from uploaded PDF/PNG land record files with SHA-256 & neutral aliasing."""
+    if not files:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="At least one PDF or image file must be uploaded.",
+        )
+
+    db_path = settings.resolved_database_path
+    case_id = f"CASE-{uuid4().hex[:10].upper()}"
+    upload_dir = settings.resolved_uploads_dir / case_id
+    upload_dir.mkdir(parents=True, exist_ok=True)
+
+    resolved_name = case_name or f"Uploaded Land Record Case ({case_id})"
+    case_row = db.create_case(
+        db_path,
+        case_id=case_id,
+        case_name=resolved_name,
+        status=CaseStatus.CREATED.value,
+    )
+
+    for idx, upload in enumerate(files, start=1):
+        orig_name = Path(upload.filename or f"upload_{idx}.bin").name
+        suffix = Path(orig_name).suffix.lower()
+        if suffix not in SUPPORTED_ARTIFACT_SUFFIXES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported file type '{suffix}' for '{orig_name}'. Allowed: PDF, PNG, JPG, WEBP.",
+            )
+
+        neutral_alias = build_neutral_doc_alias(idx, suffix)
+        target_path = upload_dir / neutral_alias
+        content = await upload.read()
+        target_path.write_bytes(content)
+
+        sha256 = db.compute_file_sha256(target_path)
+        doc_type = _infer_document_type(orig_name, {})
+        silo = _infer_silo(doc_type)
+
+        db.upsert_case_document(
+            db_path,
+            case_id=case_id,
+            filename=orig_name,
+            neutral_alias=neutral_alias,
+            display_label=neutral_display_label(None, idx, doc_type),
+            silo=silo,
+            file_path=str(target_path),
+            sha256=sha256,
+            document_type=doc_type,
+        )
 
     return _hydrate_case_detail(settings, case_row)
 
 
 @router.get("/cases/{case_id}", response_model=CaseDetail)
 def get_case(case_id: str, settings: Settings = Depends(get_settings)) -> CaseDetail:
-    """Fetch full case details including documents, audit snapshot, and cure events."""
-    case_row = db.get_case(settings.resolved_database_path, case_id)
-    if case_row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Case '{case_id}' not found.",
-        )
+    """Fetch full case details including documents, co-heirs, audit, readiness, and cures."""
+    case_row = _require_case(settings, case_id)
     return _hydrate_case_detail(settings, case_row)
 
 
@@ -260,13 +452,8 @@ def delete_case(case_id: str, settings: Settings = Depends(get_settings)) -> Non
 def list_case_documents(
     case_id: str, settings: Settings = Depends(get_settings)
 ) -> List[CaseDocumentRecord]:
-    """List documents registered for a case with SHA-256 hashes and cache flags."""
-    case_row = db.get_case(settings.resolved_database_path, case_id)
-    if case_row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Case '{case_id}' not found.",
-        )
+    """List documents registered for a case with SHA-256 hashes and neutral aliases."""
+    case_row = _require_case(settings, case_id)
     bundle_id = case_row.get("bundle_id")
     docs = db.list_case_documents(settings.resolved_database_path, case_id)
     return [
@@ -274,11 +461,15 @@ def list_case_documents(
             id=d["id"],
             case_id=d["case_id"],
             filename=d["filename"],
+            neutral_alias=d["neutral_alias"],
+            display_label=d["display_label"],
+            silo=d["silo"],
             file_path=d["file_path"],
             static_url=_build_static_url(bundle_id, d["filename"]),
-            file_sha256=d["file_sha256"],
+            sha256=d["sha256"],
             document_type=d["document_type"],
             extraction=d["extraction"],
+            family_summary=d["family_summary"],
             cache_hit=d["cache_hit"],
             created_at=d["created_at"],
         )
@@ -286,18 +477,18 @@ def list_case_documents(
     ]
 
 
+# ---------------------------------------------------------------------------
+# Pipeline Execution Stub, Audit, Register Matrix, Co-Heirs, Cures, Readiness & Petitions
+# ---------------------------------------------------------------------------
+
+
 @router.post("/cases/{case_id}/run", status_code=status.HTTP_501_NOT_IMPLEMENTED)
 def run_case_pipeline(case_id: str, settings: Settings = Depends(get_settings)) -> Dict[str, str]:
-    """Phase 1 stub endpoint for triggering the 5-agent Gemini pipeline."""
-    case_row = db.get_case(settings.resolved_database_path, case_id)
-    if case_row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Case '{case_id}' not found.",
-        )
+    """Phase 1.5 stub endpoint for triggering the 5-agent Gemini pipeline."""
+    _require_case(settings, case_id)
     raise HTTPException(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Live multi-agent pipeline (Agents 1-5) will be wired in Phase 2.",
+        detail="Live multi-agent pipeline (Agents 1-5) will be wired in Phase 2 once API keys are configured.",
     )
 
 
@@ -306,12 +497,7 @@ def get_case_audit(
     case_id: str, settings: Settings = Depends(get_settings)
 ) -> AuditResultPayload:
     """Return the latest persisted audit result for a case."""
-    case_row = db.get_case(settings.resolved_database_path, case_id)
-    if case_row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Case '{case_id}' not found.",
-        )
+    _require_case(settings, case_id)
     audit = db.get_latest_audit_result(settings.resolved_database_path, case_id)
     if audit is None:
         raise HTTPException(
@@ -321,24 +507,52 @@ def get_case_audit(
     return AuditResultPayload.model_validate(audit["audit_payload"])
 
 
-@router.get("/cases/{case_id}/temenos-bridge", response_model=TemenosCollateralBridgePayload)
-def get_temenos_bridge(
+@router.get("/cases/{case_id}/register-matrix", response_model=RegisterComparisonMatrix)
+def get_register_matrix(
     case_id: str, settings: Settings = Depends(get_settings)
-) -> TemenosCollateralBridgePayload:
-    """Return the latest camelCase Temenos Collateral Bridge payload for a case."""
-    case_row = db.get_case(settings.resolved_database_path, case_id)
-    if case_row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Case '{case_id}' not found.",
-        )
+) -> RegisterComparisonMatrix:
+    """Return the cross-register comparison matrix from the latest case audit."""
+    _require_case(settings, case_id)
     audit = db.get_latest_audit_result(settings.resolved_database_path, case_id)
-    if audit is None:
+    if audit is None or audit.get("register_matrix") is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No Temenos bridge payload found for case '{case_id}'.",
+            detail=f"No register comparison matrix available for case '{case_id}'.",
         )
-    return TemenosCollateralBridgePayload.model_validate(audit["temenos_bridge"])
+    return RegisterComparisonMatrix.model_validate(audit["register_matrix"])
+
+
+@router.get("/cases/{case_id}/co-heirs", response_model=List[LegalHeirRecord])
+def list_case_co_heirs(
+    case_id: str, settings: Settings = Depends(get_settings)
+) -> List[LegalHeirRecord]:
+    """List co-heirs and their discussion/consent tracking status for a case."""
+    _require_case(settings, case_id)
+    rows = db.list_co_heirs(settings.resolved_database_path, case_id)
+    return [LegalHeirRecord.model_validate(row) for row in rows]
+
+
+@router.patch("/cases/{case_id}/co-heirs/{heir_id}", response_model=LegalHeirRecord)
+def update_case_co_heir(
+    case_id: str,
+    heir_id: str,
+    payload: CoHeirDiscussionUpdate,
+    settings: Settings = Depends(get_settings),
+) -> LegalHeirRecord:
+    """Update co-heir consent, discussion status, estimated share, or notes."""
+    _require_case(settings, case_id)
+    updated = db.update_co_heir_record(
+        settings.resolved_database_path,
+        case_id=case_id,
+        heir_id=heir_id,
+        updates=payload.model_dump(exclude_unset=True),
+    )
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Co-heir '{heir_id}' not found in case '{case_id}'.",
+        )
+    return LegalHeirRecord.model_validate(updated)
 
 
 @router.get("/cases/{case_id}/cures", response_model=List[CureEventRecord])
@@ -346,12 +560,7 @@ def list_case_cures(
     case_id: str, settings: Settings = Depends(get_settings)
 ) -> List[CureEventRecord]:
     """List cure events recorded for a case."""
-    case_row = db.get_case(settings.resolved_database_path, case_id)
-    if case_row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Case '{case_id}' not found.",
-        )
+    _require_case(settings, case_id)
     rows = db.list_cure_events(settings.resolved_database_path, case_id)
     return [CureEventRecord.model_validate(row) for row in rows]
 
@@ -368,12 +577,7 @@ def record_case_cure(
 ) -> CureEventRecord:
     """Persist a cure event for a case and transition status to CURE_IN_PROGRESS."""
     db_path = settings.resolved_database_path
-    case_row = db.get_case(db_path, case_id)
-    if case_row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Case '{case_id}' not found.",
-        )
+    _require_case(settings, case_id)
 
     event = db.create_cure_event(
         db_path,
@@ -387,3 +591,37 @@ def record_case_cure(
     )
     db.update_case_status(db_path, case_id, CaseStatus.CURE_IN_PROGRESS.value)
     return CureEventRecord.model_validate(event)
+
+
+@router.get("/cases/{case_id}/readiness", response_model=TitleReadinessAssessment)
+def get_title_readiness(
+    case_id: str, settings: Settings = Depends(get_settings)
+) -> TitleReadinessAssessment:
+    """Return the latest 3-pillar Title Readiness assessment (Fair Sale, Inheritance, Bank Pledge)."""
+    _require_case(settings, case_id)
+    row = db.get_latest_readiness_assessment(settings.resolved_database_path, case_id)
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No readiness assessment found for case '{case_id}'.",
+        )
+    return TitleReadinessAssessment.model_validate(row["assessment"])
+
+
+@router.get("/cases/{case_id}/petitions/{petition_type}", response_model=CaseArtifactRecord)
+def get_case_petition(
+    case_id: str,
+    petition_type: str,
+    settings: Settings = Depends(get_settings),
+) -> CaseArtifactRecord:
+    """Return a drafted Revenue Authority petition or Civil Court escalation brief."""
+    _require_case(settings, case_id)
+    artifact = db.get_latest_case_artifact(
+        settings.resolved_database_path, case_id, petition_type
+    )
+    if artifact is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No drafted petition artifact of type '{petition_type}' found for case '{case_id}'.",
+        )
+    return CaseArtifactRecord.model_validate(artifact)

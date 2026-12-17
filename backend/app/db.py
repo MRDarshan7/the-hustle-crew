@@ -1,11 +1,14 @@
-"""SQLite persistence layer and CRUD helpers for Landtitle AI.
+"""SQLite persistence layer and CRUD helpers for Landtitle AI (Phase 1.5).
 
 Tables:
-- cases: Case lifecycle metadata and structured context JSON blobs.
-- extraction_cache: Content-addressed SHA-256 cache of Gemini extractions.
-- document_extractions: Per-case document records linked to SHA-256 cache entries.
-- audit_results: Discrepancy audit snapshots and Temenos Collateral Bridge payloads.
-- cure_events: Underwriter / applicant cure actions logged against a case.
+- cases: Case lifecycle metadata and structured property/context JSON blobs.
+- extraction_cache: Content-addressed SHA-256 cache for Gemini extractions & family summaries.
+- case_documents: Per-case document rows with sha256, neutral_alias, display_label, and silo.
+- co_heir_records: Co-heir status and participation/discussion tracking.
+- cure_events: Curative actions logged against a case.
+- audit_results: Discrepancy audits, silo completeness, register matrix, and title lineage.
+- readiness_assessments: 3-pillar Title Readiness assessments (Fair Sale, Inheritance, Bank Pledge).
+- case_artifacts: Drafted petitions, Tahsildar briefs, and Civil Court dossiers.
 """
 
 import hashlib
@@ -50,7 +53,7 @@ def get_connection(db_path: Path) -> Iterator[sqlite3.Connection]:
 
 
 def init_db(db_path: Path) -> None:
-    """Create SQLite tables and indexes if they do not already exist."""
+    """Create Phase 1.5 SQLite tables and indexes if they do not already exist."""
     with get_connection(db_path) as conn:
         conn.executescript(
             """
@@ -61,7 +64,7 @@ def init_db(db_path: Path) -> None:
                 case_type TEXT,
                 status TEXT NOT NULL DEFAULT 'CREATED',
                 jurisdiction_json TEXT,
-                loan_context_json TEXT,
+                financial_context_json TEXT,
                 canonical_property_json TEXT,
                 language_detected_json TEXT,
                 created_at TEXT NOT NULL,
@@ -69,47 +72,56 @@ def init_db(db_path: Path) -> None:
             );
 
             CREATE TABLE IF NOT EXISTS extraction_cache (
-                file_sha256 TEXT PRIMARY KEY,
+                sha256 TEXT PRIMARY KEY,
                 document_type TEXT,
                 extraction_json TEXT NOT NULL,
+                family_summary_json TEXT,
                 model_name TEXT,
                 created_at TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS document_extractions (
+            CREATE TABLE IF NOT EXISTS case_documents (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 case_id TEXT NOT NULL,
                 filename TEXT NOT NULL,
+                neutral_alias TEXT NOT NULL,
+                display_label TEXT NOT NULL,
+                silo TEXT,
                 file_path TEXT,
-                file_sha256 TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
                 document_type TEXT,
                 extraction_json TEXT,
+                family_summary_json TEXT,
                 cache_hit INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 UNIQUE(case_id, filename),
                 FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE
             );
 
-            CREATE INDEX IF NOT EXISTS idx_doc_extractions_case
-                ON document_extractions(case_id);
-            CREATE INDEX IF NOT EXISTS idx_doc_extractions_sha256
-                ON document_extractions(file_sha256);
+            CREATE INDEX IF NOT EXISTS idx_case_documents_case
+                ON case_documents(case_id);
+            CREATE INDEX IF NOT EXISTS idx_case_documents_sha256
+                ON case_documents(sha256);
 
-            CREATE TABLE IF NOT EXISTS audit_results (
-                audit_id TEXT PRIMARY KEY,
+            CREATE TABLE IF NOT EXISTS co_heir_records (
+                heir_id TEXT PRIMARY KEY,
                 case_id TEXT NOT NULL,
-                pipeline_mode TEXT NOT NULL,
-                collateral_status TEXT NOT NULL,
-                bankability_score INTEGER NOT NULL,
-                discrepancy_count INTEGER NOT NULL,
-                audit_payload_json TEXT NOT NULL,
-                temenos_bridge_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
+                name TEXT NOT NULL,
+                relationship TEXT NOT NULL,
+                status TEXT NOT NULL,
+                consent_obtained INTEGER NOT NULL DEFAULT 0,
+                discussion_status TEXT NOT NULL DEFAULT 'NOT_CONTACTED',
+                estimated_share_label TEXT,
+                preferred_language TEXT NOT NULL DEFAULT 'ta',
+                discussion_summary_en TEXT,
+                discussion_summary_ta TEXT,
+                notes TEXT,
+                updated_at TEXT NOT NULL,
                 FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE
             );
 
-            CREATE INDEX IF NOT EXISTS idx_audit_results_case
-                ON audit_results(case_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_co_heirs_case
+                ON co_heir_records(case_id);
 
             CREATE TABLE IF NOT EXISTS cure_events (
                 event_id TEXT PRIMARY KEY,
@@ -126,8 +138,60 @@ def init_db(db_path: Path) -> None:
 
             CREATE INDEX IF NOT EXISTS idx_cure_events_case
                 ON cure_events(case_id, created_at ASC);
+
+            CREATE TABLE IF NOT EXISTS audit_results (
+                audit_id TEXT PRIMARY KEY,
+                case_id TEXT NOT NULL,
+                pipeline_mode TEXT NOT NULL,
+                discrepancy_count INTEGER NOT NULL,
+                audit_payload_json TEXT NOT NULL,
+                register_matrix_json TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_audit_results_case
+                ON audit_results(case_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS readiness_assessments (
+                assessment_id TEXT PRIMARY KEY,
+                case_id TEXT NOT NULL,
+                title_readiness_score INTEGER NOT NULL,
+                overall_status TEXT NOT NULL,
+                collateral_status TEXT NOT NULL,
+                assessment_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_readiness_case
+                ON readiness_assessments(case_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS case_artifacts (
+                artifact_id TEXT PRIMARY KEY,
+                case_id TEXT NOT NULL,
+                artifact_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                language TEXT NOT NULL DEFAULT 'en',
+                content_markdown TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_case_artifacts_lookup
+                ON case_artifacts(case_id, artifact_type, created_at DESC);
             """
         )
+
+
+def check_db_health(db_path: Path) -> bool:
+    """Verify SQLite connection and basic query execution."""
+    try:
+        with get_connection(db_path) as conn:
+            conn.execute("SELECT 1;").fetchone()
+        return True
+    except Exception:
+        return False
 
 
 def _json_dumps(value: Any) -> Optional[str]:
@@ -155,7 +219,7 @@ def create_case(
     case_type: Optional[str] = None,
     status: str = "CREATED",
     jurisdiction: Optional[Dict[str, Any]] = None,
-    loan_context: Optional[Dict[str, Any]] = None,
+    financial_context: Optional[Dict[str, Any]] = None,
     canonical_property: Optional[Dict[str, Any]] = None,
     language_detected: Optional[List[str]] = None,
     case_id: Optional[str] = None,
@@ -167,7 +231,7 @@ def create_case(
             """
             INSERT INTO cases (
                 case_id, bundle_id, case_name, case_type, status,
-                jurisdiction_json, loan_context_json, canonical_property_json,
+                jurisdiction_json, financial_context_json, canonical_property_json,
                 language_detected_json, created_at, updated_at
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -179,7 +243,7 @@ def create_case(
                 case_type,
                 status,
                 _json_dumps(jurisdiction),
-                _json_dumps(loan_context),
+                _json_dumps(financial_context),
                 _json_dumps(canonical_property),
                 _json_dumps(language_detected or []),
                 now,
@@ -208,21 +272,21 @@ def list_cases(db_path: Path) -> List[Dict[str, Any]]:
             """
             SELECT
                 c.*,
-                (SELECT COUNT(*) FROM document_extractions d WHERE d.case_id = c.case_id) AS document_count,
+                (SELECT COUNT(*) FROM case_documents d WHERE d.case_id = c.case_id) AS document_count,
                 (
-                    SELECT a.bankability_score
-                    FROM audit_results a
-                    WHERE a.case_id = c.case_id
-                    ORDER BY a.created_at DESC
+                    SELECT r.title_readiness_score
+                    FROM readiness_assessments r
+                    WHERE r.case_id = c.case_id
+                    ORDER BY r.created_at DESC
                     LIMIT 1
                 ) AS latest_score,
                 (
-                    SELECT a.collateral_status
-                    FROM audit_results a
-                    WHERE a.case_id = c.case_id
-                    ORDER BY a.created_at DESC
+                    SELECT r.overall_status
+                    FROM readiness_assessments r
+                    WHERE r.case_id = c.case_id
+                    ORDER BY r.created_at DESC
                     LIMIT 1
-                ) AS latest_collateral_status
+                ) AS latest_overall_status
             FROM cases c
             ORDER BY c.created_at DESC
             """
@@ -257,13 +321,13 @@ def _row_to_case_dict(row: sqlite3.Row) -> Dict[str, Any]:
         "case_type": row["case_type"],
         "status": row["status"],
         "jurisdiction": _json_loads(row["jurisdiction_json"]),
-        "loan_application_context": _json_loads(row["loan_context_json"]),
+        "financial_context": _json_loads(row["financial_context_json"]),
         "canonical_property": _json_loads(row["canonical_property_json"]),
         "language_detected": _json_loads(row["language_detected_json"]) or [],
         "document_count": row["document_count"] if "document_count" in keys else 0,
         "latest_score": row["latest_score"] if "latest_score" in keys else None,
-        "latest_collateral_status": (
-            row["latest_collateral_status"] if "latest_collateral_status" in keys else None
+        "latest_overall_status": (
+            row["latest_overall_status"] if "latest_overall_status" in keys else None
         ),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -271,24 +335,25 @@ def _row_to_case_dict(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Document Extractions & SHA-256 Cache CRUD
+# Case Documents & SHA-256 Extraction Cache CRUD
 # ---------------------------------------------------------------------------
 
 
 def get_cached_extraction_by_sha256(
-    db_path: Path, file_sha256: str
+    db_path: Path, sha256: str
 ) -> Optional[Dict[str, Any]]:
     with get_connection(db_path) as conn:
         row = conn.execute(
-            "SELECT * FROM extraction_cache WHERE file_sha256 = ?",
-            (file_sha256,),
+            "SELECT * FROM extraction_cache WHERE sha256 = ?",
+            (sha256,),
         ).fetchone()
     if row is None:
         return None
     return {
-        "file_sha256": row["file_sha256"],
+        "sha256": row["sha256"],
         "document_type": row["document_type"],
         "extraction": _json_loads(row["extraction_json"]),
+        "family_summary": _json_loads(row["family_summary_json"]),
         "model_name": row["model_name"],
         "created_at": row["created_at"],
     }
@@ -297,9 +362,10 @@ def get_cached_extraction_by_sha256(
 def upsert_cached_extraction(
     db_path: Path,
     *,
-    file_sha256: str,
+    sha256: str,
     document_type: Optional[str],
     extraction: Dict[str, Any],
+    family_summary: Optional[Dict[str, Any]] = None,
     model_name: Optional[str] = None,
 ) -> None:
     now = utc_now_iso()
@@ -307,16 +373,24 @@ def upsert_cached_extraction(
         conn.execute(
             """
             INSERT INTO extraction_cache (
-                file_sha256, document_type, extraction_json, model_name, created_at
+                sha256, document_type, extraction_json, family_summary_json, model_name, created_at
             )
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(file_sha256) DO UPDATE SET
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(sha256) DO UPDATE SET
                 document_type = excluded.document_type,
                 extraction_json = excluded.extraction_json,
+                family_summary_json = excluded.family_summary_json,
                 model_name = excluded.model_name,
                 created_at = excluded.created_at
             """,
-            (file_sha256, document_type, _json_dumps(extraction), model_name, now),
+            (
+                sha256,
+                document_type,
+                _json_dumps(extraction),
+                _json_dumps(family_summary),
+                model_name,
+                now,
+            ),
         )
 
 
@@ -325,49 +399,63 @@ def upsert_case_document(
     *,
     case_id: str,
     filename: str,
-    file_sha256: str,
+    neutral_alias: str,
+    display_label: str,
+    sha256: str,
+    silo: Optional[str] = None,
     file_path: Optional[str] = None,
     document_type: Optional[str] = None,
     extraction: Optional[Dict[str, Any]] = None,
+    family_summary: Optional[Dict[str, Any]] = None,
     cache_hit: bool = False,
 ) -> Dict[str, Any]:
     now = utc_now_iso()
     if extraction is None:
-        cached = get_cached_extraction_by_sha256(db_path, file_sha256)
+        cached = get_cached_extraction_by_sha256(db_path, sha256)
         if cached is not None:
             extraction = cached["extraction"]
+            family_summary = family_summary or cached.get("family_summary")
             document_type = document_type or cached["document_type"]
             cache_hit = True
 
     with get_connection(db_path) as conn:
         conn.execute(
             """
-            INSERT INTO document_extractions (
-                case_id, filename, file_path, file_sha256,
-                document_type, extraction_json, cache_hit, created_at
+            INSERT INTO case_documents (
+                case_id, filename, neutral_alias, display_label, silo,
+                file_path, sha256, document_type, extraction_json,
+                family_summary_json, cache_hit, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(case_id, filename) DO UPDATE SET
+                neutral_alias = excluded.neutral_alias,
+                display_label = excluded.display_label,
+                silo = excluded.silo,
                 file_path = excluded.file_path,
-                file_sha256 = excluded.file_sha256,
+                sha256 = excluded.sha256,
                 document_type = excluded.document_type,
                 extraction_json = excluded.extraction_json,
+                family_summary_json = excluded.family_summary_json,
                 cache_hit = excluded.cache_hit,
                 created_at = excluded.created_at
             """,
             (
                 case_id,
                 filename,
+                neutral_alias,
+                display_label,
+                silo,
                 file_path,
-                file_sha256,
+                sha256,
                 document_type,
                 _json_dumps(extraction),
+                _json_dumps(family_summary),
                 1 if cache_hit else 0,
                 now,
             ),
         )
         row = conn.execute(
-            "SELECT * FROM document_extractions WHERE case_id = ? AND filename = ?",
+            "SELECT * FROM case_documents WHERE case_id = ? AND filename = ?",
             (case_id, filename),
         ).fetchone()
     assert row is not None
@@ -378,9 +466,9 @@ def list_case_documents(db_path: Path, case_id: str) -> List[Dict[str, Any]]:
     with get_connection(db_path) as conn:
         rows = conn.execute(
             """
-            SELECT * FROM document_extractions
+            SELECT * FROM case_documents
             WHERE case_id = ?
-            ORDER BY filename ASC
+            ORDER BY neutral_alias ASC, id ASC
             """,
             (case_id,),
         ).fetchall()
@@ -392,17 +480,144 @@ def _row_to_document_dict(row: sqlite3.Row) -> Dict[str, Any]:
         "id": row["id"],
         "case_id": row["case_id"],
         "filename": row["filename"],
+        "neutral_alias": row["neutral_alias"],
+        "display_label": row["display_label"],
+        "silo": row["silo"],
         "file_path": row["file_path"],
-        "file_sha256": row["file_sha256"],
+        "sha256": row["sha256"],
         "document_type": row["document_type"],
         "extraction": _json_loads(row["extraction_json"]),
+        "family_summary": _json_loads(row["family_summary_json"]),
         "cache_hit": bool(row["cache_hit"]),
         "created_at": row["created_at"],
     }
 
 
 # ---------------------------------------------------------------------------
-# Audit Results CRUD
+# Co-Heir Records CRUD
+# ---------------------------------------------------------------------------
+
+
+def create_co_heir_record(
+    db_path: Path,
+    *,
+    case_id: str,
+    name: str,
+    relationship: str,
+    status: str,
+    consent_obtained: bool = False,
+    discussion_status: str = "NOT_CONTACTED",
+    estimated_share_label: Optional[str] = None,
+    preferred_language: str = "ta",
+    discussion_summary_en: Optional[str] = None,
+    discussion_summary_ta: Optional[str] = None,
+    notes: Optional[str] = None,
+    heir_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    hid = heir_id or f"HEIR-{uuid4().hex[:8].upper()}"
+    now = utc_now_iso()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO co_heir_records (
+                heir_id, case_id, name, relationship, status,
+                consent_obtained, discussion_status, estimated_share_label,
+                preferred_language, discussion_summary_en, discussion_summary_ta,
+                notes, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                hid,
+                case_id,
+                name,
+                relationship,
+                status,
+                1 if consent_obtained else 0,
+                discussion_status,
+                estimated_share_label,
+                preferred_language,
+                discussion_summary_en,
+                discussion_summary_ta,
+                notes,
+                now,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM co_heir_records WHERE heir_id = ?",
+            (hid,),
+        ).fetchone()
+    assert row is not None
+    return _row_to_co_heir_dict(row)
+
+
+def list_co_heirs(db_path: Path, case_id: str) -> List[Dict[str, Any]]:
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM co_heir_records WHERE case_id = ? ORDER BY rowid ASC",
+            (case_id,),
+        ).fetchall()
+    return [_row_to_co_heir_dict(r) for r in rows]
+
+
+def update_co_heir_record(
+    db_path: Path,
+    *,
+    case_id: str,
+    heir_id: str,
+    updates: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    allowed = {
+        "consent_obtained",
+        "discussion_status",
+        "estimated_share_label",
+        "preferred_language",
+        "discussion_summary_en",
+        "discussion_summary_ta",
+        "notes",
+    }
+    filtered = {k: v for k, v in updates.items() if k in allowed and v is not None}
+    if "consent_obtained" in filtered:
+        filtered["consent_obtained"] = 1 if filtered["consent_obtained"] else 0
+    filtered["updated_at"] = utc_now_iso()
+
+    assignments = ", ".join(f"{col} = ?" for col in filtered.keys())
+    params = list(filtered.values()) + [case_id, heir_id]
+
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            f"UPDATE co_heir_records SET {assignments} WHERE case_id = ? AND heir_id = ?",
+            params,
+        )
+        if cur.rowcount == 0:
+            return None
+        row = conn.execute(
+            "SELECT * FROM co_heir_records WHERE case_id = ? AND heir_id = ?",
+            (case_id, heir_id),
+        ).fetchone()
+    return _row_to_co_heir_dict(row) if row is not None else None
+
+
+def _row_to_co_heir_dict(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "heir_id": row["heir_id"],
+        "case_id": row["case_id"],
+        "name": row["name"],
+        "relationship": row["relationship"],
+        "status": row["status"],
+        "consent_obtained": bool(row["consent_obtained"]),
+        "discussion_status": row["discussion_status"],
+        "estimated_share_label": row["estimated_share_label"],
+        "preferred_language": row["preferred_language"],
+        "discussion_summary_en": row["discussion_summary_en"],
+        "discussion_summary_ta": row["discussion_summary_ta"],
+        "notes": row["notes"],
+        "updated_at": row["updated_at"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Audit Results & Readiness Assessments CRUD
 # ---------------------------------------------------------------------------
 
 
@@ -411,11 +626,9 @@ def save_audit_result(
     *,
     case_id: str,
     pipeline_mode: str,
-    collateral_status: str,
-    bankability_score: int,
     discrepancy_count: int,
     audit_payload: Dict[str, Any],
-    temenos_bridge: Dict[str, Any],
+    register_matrix: Optional[Dict[str, Any]] = None,
     audit_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     aid = audit_id or f"AUD-{uuid4().hex[:10].upper()}"
@@ -424,21 +637,18 @@ def save_audit_result(
         conn.execute(
             """
             INSERT INTO audit_results (
-                audit_id, case_id, pipeline_mode, collateral_status,
-                bankability_score, discrepancy_count, audit_payload_json,
-                temenos_bridge_json, created_at
+                audit_id, case_id, pipeline_mode, discrepancy_count,
+                audit_payload_json, register_matrix_json, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 aid,
                 case_id,
                 pipeline_mode,
-                collateral_status,
-                bankability_score,
                 discrepancy_count,
                 _json_dumps(audit_payload),
-                _json_dumps(temenos_bridge),
+                _json_dumps(register_matrix),
                 now,
             ),
         )
@@ -464,17 +674,77 @@ def get_latest_audit_result(db_path: Path, case_id: str) -> Optional[Dict[str, A
         "audit_id": row["audit_id"],
         "case_id": row["case_id"],
         "pipeline_mode": row["pipeline_mode"],
-        "collateral_status": row["collateral_status"],
-        "bankability_score": row["bankability_score"],
         "discrepancy_count": row["discrepancy_count"],
         "audit_payload": _json_loads(row["audit_payload_json"]),
-        "temenos_bridge": _json_loads(row["temenos_bridge_json"]),
+        "register_matrix": _json_loads(row["register_matrix_json"]),
+        "created_at": row["created_at"],
+    }
+
+
+def save_readiness_assessment(
+    db_path: Path,
+    *,
+    case_id: str,
+    title_readiness_score: int,
+    overall_status: str,
+    collateral_status: str,
+    assessment: Dict[str, Any],
+    assessment_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    rid = assessment_id or f"RDY-{uuid4().hex[:10].upper()}"
+    now = utc_now_iso()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO readiness_assessments (
+                assessment_id, case_id, title_readiness_score,
+                overall_status, collateral_status, assessment_json, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rid,
+                case_id,
+                title_readiness_score,
+                overall_status,
+                collateral_status,
+                _json_dumps(assessment),
+                now,
+            ),
+        )
+    saved = get_latest_readiness_assessment(db_path, case_id)
+    assert saved is not None
+    return saved
+
+
+def get_latest_readiness_assessment(
+    db_path: Path, case_id: str
+) -> Optional[Dict[str, Any]]:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM readiness_assessments
+            WHERE case_id = ?
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (case_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    return {
+        "assessment_id": row["assessment_id"],
+        "case_id": row["case_id"],
+        "title_readiness_score": row["title_readiness_score"],
+        "overall_status": row["overall_status"],
+        "collateral_status": row["collateral_status"],
+        "assessment": _json_loads(row["assessment_json"]),
         "created_at": row["created_at"],
     }
 
 
 # ---------------------------------------------------------------------------
-# Cure Events CRUD
+# Cure Events & Case Artifacts CRUD
 # ---------------------------------------------------------------------------
 
 
@@ -546,3 +816,50 @@ def _row_to_cure_event_dict(row: sqlite3.Row) -> Dict[str, Any]:
         "evidence_note": row["evidence_note"],
         "created_at": row["created_at"],
     }
+
+
+def save_case_artifact(
+    db_path: Path,
+    *,
+    case_id: str,
+    artifact_type: str,
+    title: str,
+    content_markdown: str,
+    language: str = "en",
+    artifact_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    aid = artifact_id or f"ART-{uuid4().hex[:10].upper()}"
+    now = utc_now_iso()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO case_artifacts (
+                artifact_id, case_id, artifact_type, title,
+                language, content_markdown, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (aid, case_id, artifact_type, title, language, content_markdown, now),
+        )
+        row = conn.execute(
+            "SELECT * FROM case_artifacts WHERE artifact_id = ?",
+            (aid,),
+        ).fetchone()
+    assert row is not None
+    return dict(row)
+
+
+def get_latest_case_artifact(
+    db_path: Path, case_id: str, artifact_type: str
+) -> Optional[Dict[str, Any]]:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM case_artifacts
+            WHERE case_id = ? AND artifact_type = ?
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (case_id, artifact_type),
+        ).fetchone()
+    return dict(row) if row is not None else None
