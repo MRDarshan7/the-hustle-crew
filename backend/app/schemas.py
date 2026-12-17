@@ -481,7 +481,7 @@ class CaseDocumentRecord(BaseModel):
 class AuditResultPayload(BaseModel):
     audit_id: str
     case_id: str
-    pipeline_mode: str = "PHASE_1_5_STUB"
+    pipeline_mode: str = "LIVE_5_AGENT"
     discrepancy_count: int = Field(..., ge=0)
     language_detected: List[str] = Field(default_factory=list)
     silo_completeness: List[SiloCompleteness] = Field(default_factory=list)
@@ -489,6 +489,7 @@ class AuditResultPayload(BaseModel):
     lineage_graph: Optional[TitleLineageGraph] = None
     discrepancies: List[DiscrepancyItem] = Field(default_factory=list)
     cure_actions: List[CureAction] = Field(default_factory=list)
+    provider_trace: Dict[str, Any] = Field(default_factory=dict)
     created_at: str
 
 

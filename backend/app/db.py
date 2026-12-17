@@ -73,6 +73,8 @@ def init_db(db_path: Path) -> None:
 
             CREATE TABLE IF NOT EXISTS extraction_cache (
                 sha256 TEXT PRIMARY KEY,
+                extractor_version TEXT NOT NULL DEFAULT 'v2_ps1_bilingual',
+                silo TEXT,
                 document_type TEXT,
                 extraction_json TEXT NOT NULL,
                 family_summary_json TEXT,
@@ -146,6 +148,7 @@ def init_db(db_path: Path) -> None:
                 discrepancy_count INTEGER NOT NULL,
                 audit_payload_json TEXT NOT NULL,
                 register_matrix_json TEXT,
+                provider_trace_json TEXT,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE
             );
@@ -181,6 +184,27 @@ def init_db(db_path: Path) -> None:
             CREATE INDEX IF NOT EXISTS idx_case_artifacts_lookup
                 ON case_artifacts(case_id, artifact_type, created_at DESC);
             """
+        )
+        _ensure_column(
+            conn,
+            "extraction_cache",
+            "extractor_version",
+            "TEXT NOT NULL DEFAULT 'v1'",
+        )
+        _ensure_column(conn, "extraction_cache", "silo", "TEXT")
+        _ensure_column(conn, "audit_results", "provider_trace_json", "TEXT")
+
+
+def _ensure_column(
+    conn: sqlite3.Connection, table_name: str, column_name: str, column_def: str
+) -> None:
+    cols = {
+        row["name"]
+        for row in conn.execute(f"PRAGMA table_info({table_name});").fetchall()
+    }
+    if column_name not in cols:
+        conn.execute(
+            f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_def};"
         )
 
 
@@ -340,17 +364,21 @@ def _row_to_case_dict(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def get_cached_extraction_by_sha256(
-    db_path: Path, sha256: str
+    db_path: Path,
+    sha256: str,
+    extractor_version: str = "v2_ps1_bilingual",
 ) -> Optional[Dict[str, Any]]:
     with get_connection(db_path) as conn:
         row = conn.execute(
-            "SELECT * FROM extraction_cache WHERE sha256 = ?",
-            (sha256,),
+            "SELECT * FROM extraction_cache WHERE sha256 = ? AND extractor_version = ?",
+            (sha256, extractor_version),
         ).fetchone()
     if row is None:
         return None
     return {
         "sha256": row["sha256"],
+        "extractor_version": row["extractor_version"],
+        "silo": row["silo"],
         "document_type": row["document_type"],
         "extraction": _json_loads(row["extraction_json"]),
         "family_summary": _json_loads(row["family_summary_json"]),
@@ -367,16 +395,21 @@ def upsert_cached_extraction(
     extraction: Dict[str, Any],
     family_summary: Optional[Dict[str, Any]] = None,
     model_name: Optional[str] = None,
+    extractor_version: str = "v2_ps1_bilingual",
+    silo: Optional[str] = None,
 ) -> None:
     now = utc_now_iso()
     with get_connection(db_path) as conn:
         conn.execute(
             """
             INSERT INTO extraction_cache (
-                sha256, document_type, extraction_json, family_summary_json, model_name, created_at
+                sha256, extractor_version, silo, document_type,
+                extraction_json, family_summary_json, model_name, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(sha256) DO UPDATE SET
+                extractor_version = excluded.extractor_version,
+                silo = excluded.silo,
                 document_type = excluded.document_type,
                 extraction_json = excluded.extraction_json,
                 family_summary_json = excluded.family_summary_json,
@@ -385,6 +418,8 @@ def upsert_cached_extraction(
             """,
             (
                 sha256,
+                extractor_version,
+                silo,
                 document_type,
                 _json_dumps(extraction),
                 _json_dumps(family_summary),
@@ -416,6 +451,7 @@ def upsert_case_document(
             extraction = cached["extraction"]
             family_summary = family_summary or cached.get("family_summary")
             document_type = document_type or cached["document_type"]
+            silo = silo or cached.get("silo")
             cache_hit = True
 
     with get_connection(db_path) as conn:
@@ -629,6 +665,7 @@ def save_audit_result(
     discrepancy_count: int,
     audit_payload: Dict[str, Any],
     register_matrix: Optional[Dict[str, Any]] = None,
+    provider_trace: Optional[Dict[str, Any]] = None,
     audit_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     aid = audit_id or f"AUD-{uuid4().hex[:10].upper()}"
@@ -638,9 +675,9 @@ def save_audit_result(
             """
             INSERT INTO audit_results (
                 audit_id, case_id, pipeline_mode, discrepancy_count,
-                audit_payload_json, register_matrix_json, created_at
+                audit_payload_json, register_matrix_json, provider_trace_json, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 aid,
@@ -649,6 +686,7 @@ def save_audit_result(
                 discrepancy_count,
                 _json_dumps(audit_payload),
                 _json_dumps(register_matrix),
+                _json_dumps(provider_trace or {}),
                 now,
             ),
         )
@@ -677,6 +715,7 @@ def get_latest_audit_result(db_path: Path, case_id: str) -> Optional[Dict[str, A
         "discrepancy_count": row["discrepancy_count"],
         "audit_payload": _json_loads(row["audit_payload_json"]),
         "register_matrix": _json_loads(row["register_matrix_json"]),
+        "provider_trace": _json_loads(row["provider_trace_json"]) or {},
         "created_at": row["created_at"],
     }
 
@@ -863,3 +902,50 @@ def get_latest_case_artifact(
             (case_id, artifact_type),
         ).fetchone()
     return dict(row) if row is not None else None
+
+
+def clear_case_artifacts(db_path: Path, case_id: str) -> None:
+    with get_connection(db_path) as conn:
+        conn.execute("DELETE FROM case_artifacts WHERE case_id = ?", (case_id,))
+
+
+def replace_co_heirs_preserving_discussions(
+    db_path: Path, case_id: str, heirs: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Sync co-heir records from Agent 2 while preserving existing manual discussion/consent edits."""
+    existing = {row["name"].strip().lower(): row for row in list_co_heirs(db_path, case_id)}
+    with get_connection(db_path) as conn:
+        conn.execute("DELETE FROM co_heir_records WHERE case_id = ?", (case_id,))
+
+    saved: List[Dict[str, Any]] = []
+    for heir in heirs:
+        key = heir["name"].strip().lower()
+        prev = existing.get(key)
+        consent = prev["consent_obtained"] if prev else bool(heir.get("consent_obtained", False))
+        discussion_status = (
+            prev["discussion_status"]
+            if prev
+            else heir.get("discussion_status", "CONSENTED" if consent else "NOT_CONTACTED")
+        )
+        saved.append(
+            create_co_heir_record(
+                db_path,
+                case_id=case_id,
+                heir_id=prev["heir_id"] if prev else heir.get("heir_id"),
+                name=heir["name"],
+                relationship=heir["relationship"],
+                status=heir["status"],
+                consent_obtained=consent,
+                discussion_status=discussion_status,
+                estimated_share_label=(prev["estimated_share_label"] if prev else None)
+                or heir.get("estimated_share_label"),
+                preferred_language=(prev["preferred_language"] if prev else None)
+                or heir.get("preferred_language", "ta"),
+                discussion_summary_en=(prev["discussion_summary_en"] if prev else None)
+                or heir.get("discussion_summary_en"),
+                discussion_summary_ta=(prev["discussion_summary_ta"] if prev else None)
+                or heir.get("discussion_summary_ta"),
+                notes=(prev["notes"] if prev else None) or heir.get("notes"),
+            )
+        )
+    return saved
