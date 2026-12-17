@@ -1,18 +1,10 @@
-import { RefreshCw, Upload } from "lucide-react";
-import type { CaseDetail, ViewTab } from "../types";
-import {
-  formatOverallStatusLabel,
-  readinessBadgeClasses,
-  safeNeutralTitle,
-} from "../utils/display";
+import { Upload } from "lucide-react";
+import type { ViewTab } from "../types";
 
 interface FloatingNavProps {
   activeTab: ViewTab;
   onNavigate: (tab: ViewTab) => void;
   onOpenUpload: () => void;
-  activeCase: CaseDetail | null;
-  isRunningPipeline: boolean;
-  onRerunLive: () => void;
 }
 
 const NAV_TABS: Array<{ id: ViewTab; label: string }> = [
@@ -26,23 +18,7 @@ export function FloatingNav({
   activeTab,
   onNavigate,
   onOpenUpload,
-  activeCase,
-  isRunningPipeline,
-  onRerunLive,
 }: FloatingNavProps) {
-  const holdersPresent = activeCase
-    ? activeCase.latest_audit?.silo_completeness?.length
-      ? activeCase.latest_audit.silo_completeness.filter(
-          (s) => s.present_files.length > 0
-        ).length
-      : new Set(
-          activeCase.documents.map((d) => d.silo).filter(Boolean)
-        ).size
-    : 0;
-
-  const anyCacheHit = Boolean(activeCase?.documents.some((d) => d.cache_hit));
-  const readiness = activeCase?.latest_readiness;
-
   return (
     <header className="sticky top-4 z-40 mx-auto w-full max-w-6xl px-4 sm:px-6">
       <nav
@@ -115,58 +91,6 @@ export function FloatingNav({
           );
         })}
       </div>
-
-      {/* Compact Case Context Bar */}
-      {activeCase && (
-        <div className="mx-auto mt-3 flex max-w-5xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E7E5E4] bg-white/90 px-4 py-2.5 backdrop-blur-md shadow-soft">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-[14px] font-semibold text-[#292524]">
-              {safeNeutralTitle(activeCase.case_name)}
-            </span>
-            <span className="rounded-full border border-[#E7E5E4] bg-[#F6F4EE] px-2.5 py-0.5 text-xs font-medium text-[#78716C] tabular-nums">
-              {activeCase.documents.length} docs
-            </span>
-            <span className="rounded-full border border-[#D4CEE6] bg-[#EFEDF4] px-2.5 py-0.5 text-xs font-medium text-[#433878] tabular-nums">
-              {holdersPresent}/4 holders
-            </span>
-            {activeCase.latest_audit && (
-              <span className="rounded-full border border-[#E7E5E4] bg-white px-2.5 py-0.5 text-xs text-[#78716C]">
-                {anyCacheHit ? "Fast cached" : "Live run"}
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {readiness ? (
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold tabular-nums ${readinessBadgeClasses(
-                  readiness.overall_status
-                )}`}
-              >
-                <span>{readiness.title_readiness_score}/100</span>
-                <span>·</span>
-                <span>{formatOverallStatusLabel(readiness.overall_status)}</span>
-              </span>
-            ) : (
-              <span className="rounded-full border border-[#E7E5E4] bg-[#F6F4EE] px-3 py-1 text-xs font-medium text-[#78716C]">
-                Pending analysis
-              </span>
-            )}
-
-            <button
-              type="button"
-              disabled={isRunningPipeline}
-              onClick={onRerunLive}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#E7E5E4] bg-white px-3 py-1 text-xs font-medium text-[#292524] transition-colors hover:bg-[#F6F4EE] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${isRunningPipeline ? "animate-spin" : ""}`}
-              />
-              <span>{isRunningPipeline ? "Running..." : "Re-run Live"}</span>
-            </button>
-          </div>
-        </div>
-      )}
     </header>
   );
 }

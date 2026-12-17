@@ -109,40 +109,6 @@ export default function App() {
     }
   };
 
-  const handleRerunLive = async () => {
-    if (!activeCase) return;
-    setErrorBanner(null);
-    pendingResultRef.current = null;
-    setCompletedSnapshot(null);
-    setIsRunningPipeline(true);
-    setRunningCaseId(activeCase.case_id);
-    try {
-      const updated = await runCasePipeline(activeCase.case_id, {
-        useCache: false,
-        forceReextract: true,
-      });
-      await refreshLists();
-      pendingResultRef.current = { detail: updated, goLocker: false };
-      setCompletedSnapshot({
-        caseId: updated.case_id,
-        runMode: updated.run_mode ?? "LIVE",
-        stages: updated.stage_progress ?? [],
-      });
-    } catch (err) {
-      pendingResultRef.current = null;
-      setCompletedSnapshot(null);
-      setIsRunningPipeline(false);
-      setRunningCaseId(null);
-      setErrorBanner(
-        err instanceof ApiError
-          ? `Live re-run error (${err.status}): ${err.detail}`
-          : err instanceof Error
-          ? err.message
-          : "Failed to re-run pipeline."
-      );
-    }
-  };
-
   const handleUploadCreated = async (caseId: string, useCache: boolean = true) => {
     setErrorBanner(null);
     pendingResultRef.current = null;
@@ -183,9 +149,6 @@ export default function App() {
         activeTab={activeTab}
         onNavigate={navigate}
         onOpenUpload={() => setUploadModalOpen(true)}
-        activeCase={activeCase}
-        isRunningPipeline={isRunningPipeline}
-        onRerunLive={handleRerunLive}
       />
 
       {activeTab === "cases" && (
