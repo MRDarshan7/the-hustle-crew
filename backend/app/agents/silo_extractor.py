@@ -94,12 +94,18 @@ class SiloDocumentExtractor:
         db_path = self.settings.resolved_database_path
         sha256 = file_sha256 or db.compute_file_sha256(file_path)
 
+        active_model = (
+            self.settings.OPENROUTER_MODEL
+            if self.settings.openrouter_configured
+            else self.settings.GEMINI_FLASH_MODEL
+        )
+
         if use_cache and not force_reextract:
             cached = db.get_cached_extraction_by_sha256(
                 db_path,
                 sha256,
                 extractor_version=EXTRACTOR_VERSION,
-                model_name=self.settings.GEMINI_FLASH_MODEL,
+                model_name=active_model,
             )
             if cached is not None and cached.get("extraction") and cached.get("family_summary"):
                 extraction = GeminiLandDocumentExtraction.model_validate(cached["extraction"])
@@ -151,6 +157,7 @@ class SiloDocumentExtractor:
         extraction.source_file = neutral_alias
         summary = bundle.family_summary
         silo = map_document_type_to_silo(extraction.document_type)
+        recorded_model = getattr(self.router, "last_model_used", None) or active_model
 
         db.upsert_cached_extraction(
             db_path,
@@ -158,7 +165,7 @@ class SiloDocumentExtractor:
             document_type=extraction.document_type.value,
             extraction=extraction.model_dump(mode="json"),
             family_summary=summary.model_dump(mode="json"),
-            model_name=self.settings.GEMINI_FLASH_MODEL,
+            model_name=recorded_model,
             extractor_version=EXTRACTOR_VERSION,
             silo=silo.value,
         )

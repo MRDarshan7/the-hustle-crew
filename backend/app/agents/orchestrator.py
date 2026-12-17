@@ -373,7 +373,16 @@ class PipelineOrchestrator:
             )
 
             t_s1 = time.perf_counter()
-            max_workers = min(3, max(1, len(self.settings.gemini_keys_list)))
+            max_workers = (
+                3
+                if self.settings.openrouter_configured
+                else min(3, max(1, len(self.settings.gemini_keys_list)))
+            )
+            active_extract_model = (
+                self.settings.OPENROUTER_MODEL
+                if self.settings.openrouter_configured
+                else self.settings.GEMINI_FLASH_MODEL
+            )
             # Decoupled extraction_cache: reuse Agent 1 per-file extraction whenever exact
             # (sha256, extractor_version, model_name) match unless force_reextract=True.
             use_extraction_cache = not force_reextract
@@ -397,7 +406,7 @@ class PipelineOrchestrator:
                         db_path,
                         doc_row["sha256"],
                         extractor_version=EXTRACTOR_VERSION,
-                        model_name=self.settings.GEMINI_FLASH_MODEL,
+                        model_name=active_extract_model,
                     )
                     if use_extraction_cache
                     else None

@@ -559,10 +559,15 @@ def run_case_pipeline(
         and db.get_pipeline_cache(db_path, doc_set_sha256, PIPELINE_VERSION) is not None
     )
 
-    if not has_pipeline_cache and not settings.gemini_configured and not settings.groq_configured:
+    if (
+        not has_pipeline_cache
+        and not settings.openrouter_configured
+        and not settings.gemini_configured
+        and not settings.groq_configured
+    ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="No LLM API keys configured (GEMINI_API_KEYS / GROQ_API_KEYS).",
+            detail="No LLM API keys configured (OPENROUTER_API_KEYS / GEMINI_API_KEYS / GROQ_API_KEYS).",
         )
 
     orchestrator = PipelineOrchestrator(settings=settings)

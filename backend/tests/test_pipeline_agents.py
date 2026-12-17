@@ -530,6 +530,10 @@ def test_api_court_cure_guard_and_petition_download(
     monkeypatch.setenv("GEMINI_API_KEYS", "")
     monkeypatch.setenv("GEMINI_API_KEY", "")
     monkeypatch.setenv("GROQ_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setenv("NEW_API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_ENABLED", "false")
     get_settings.cache_clear()
 
     app = create_app()
@@ -628,6 +632,10 @@ def test_manual_add_co_heir_and_upload_file_stream_security(
     monkeypatch.setenv("GEMINI_API_KEYS", "")
     monkeypatch.setenv("GEMINI_API_KEY", "")
     monkeypatch.setenv("GROQ_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setenv("NEW_API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_ENABLED", "false")
     get_settings.cache_clear()
 
     tiny_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
@@ -716,6 +724,10 @@ def test_case_status_pipeline_cache_and_upload_execution(
     monkeypatch.setenv("GEMINI_API_KEYS", "")
     monkeypatch.setenv("GEMINI_API_KEY", "")
     monkeypatch.setenv("GROQ_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setenv("NEW_API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_ENABLED", "false")
     get_settings.cache_clear()
 
     tiny_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
@@ -934,6 +946,7 @@ def test_decoupled_extraction_cache_vs_pipeline_cache(
     uploads_dir = tmp_path / "uploads"
     monkeypatch.setenv("DATABASE_PATH", str(db_file))
     monkeypatch.setenv("UPLOADS_DIR", str(uploads_dir))
+    monkeypatch.setenv("OPENROUTER_ENABLED", "false")
     monkeypatch.setenv("GEMINI_FLASH_MODEL", "gemini-3.5-flash-lite")
     get_settings.cache_clear()
 
@@ -1062,3 +1075,181 @@ def test_decoupled_extraction_cache_vs_pipeline_cache(
         assert mm_calls[0] == 3
 
     get_settings.cache_clear()
+
+
+def test_openrouter_config_new_api_key_fallback_and_toggle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.app.config import Settings
+
+    monkeypatch.setenv("OPENROUTER_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setenv("NEW_API_KEY", "   or-test-key-from-env   ")
+    monkeypatch.setenv("OPENROUTER_ENABLED", "true")
+    cfg = Settings(_env_file=None)
+    assert cfg.openrouter_keys_list == ["or-test-key-from-env"]
+    assert cfg.openrouter_configured is True
+    assert cfg.OPENROUTER_MODEL == "google/gemini-3-flash-preview"
+
+    monkeypatch.setenv("OPENROUTER_ENABLED", "false")
+    cfg_off = Settings(_env_file=None)
+    assert cfg_off.openrouter_keys_list == ["or-test-key-from-env"]
+    assert cfg_off.openrouter_configured is False
+
+
+def test_openrouter_multimodal_base64_payload_and_headers(tmp_path: Path) -> None:
+    tiny_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+    img_path = tmp_path / "scan.png"
+    img_path.write_bytes(tiny_png)
+
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["headers"] = {k.lower(): v for k, v in request.headers.items()}
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"answer": "vision_ok"}'}}]},
+        )
+
+    mock_http = httpx.Client(transport=httpx.MockTransport(handler))
+    router = LLMRouter(
+        openrouter_keys=["or-key-1"],
+        openrouter_enabled=True,
+        openrouter_base_url="https://openrouter.ai/api/v1",
+        openrouter_model="google/gemini-3-flash-preview",
+        gemini_keys=[],
+        groq_keys=["q1"],
+        http_client=mock_http,
+    )
+    out = router.generate_multimodal_structured_sync(
+        file_path=img_path,
+        prompt="Read scan",
+        model_cls=_DummyOutput,
+        stage="agent1:scan",
+    )
+    assert out.answer == "vision_ok"
+    assert router.last_provider_used == "openrouter"
+    assert router.last_key_slot == "openrouter:key#1"
+    assert captured["url"] == "https://openrouter.ai/api/v1/chat/completions"
+    assert captured["headers"]["authorization"] == "Bearer or-key-1"
+    assert captured["headers"]["http-referer"] == "https://landtitle.ai"
+    assert captured["headers"]["x-title"] == "Landtitle AI"
+    assert captured["body"]["model"] == "google/gemini-3-flash-preview"
+    assert captured["body"]["response_format"] == {"type": "json_object"}
+    assert captured["body"]["max_tokens"] == 8192
+    assert "thinking_config" not in captured["body"]
+    assert "temperature" not in captured["body"]
+    assert "top_p" not in captured["body"]
+    user_content = captured["body"]["messages"][1]["content"]
+    assert isinstance(user_content, list)
+    assert user_content[0]["type"] == "text"
+    assert user_content[1]["type"] == "image_url"
+    assert user_content[1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+def test_openrouter_to_gemini_to_groq_failover_and_repair(tmp_path: Path) -> None:
+    tiny_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+    img_path = tmp_path / "scan2.png"
+    img_path.write_bytes(tiny_png)
+
+    or_attempts = [0]
+    groq_attempts = [0]
+    gemini_calls: List[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "openrouter.ai" in url:
+            or_attempts[0] += 1
+            if or_attempts[0] == 1:
+                # 402 triggers 60s cooldown + immediate fallback on text call
+                return httpx.Response(402, json={"error": {"message": "credits exhausted"}})
+            if or_attempts[0] == 2:
+                # Code fence stripping + JSON repair retry on schema mismatch
+                return httpx.Response(
+                    200,
+                    json={"choices": [{"message": {"content": "```json\n{\"bad\": 1}\n```"}}]},
+                )
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "```json\n{\"answer\": \"repaired_or\"}\n```"}}]},
+            )
+        # Groq call
+        groq_attempts[0] += 1
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"answer": "from_groq_fallback"}'}}]},
+        )
+
+    now = [100.0]
+    mock_http = httpx.Client(transport=httpx.MockTransport(handler))
+
+    # 1. Text failover: OpenRouter (402) -> Gemini (succeeds)
+    router1 = LLMRouter(
+        openrouter_keys=["or-1"],
+        openrouter_enabled=True,
+        gemini_keys=["g-1"],
+        groq_keys=["q-1"],
+        time_fn=lambda: now[0],
+        gemini_client_factory=lambda key: _FakeGeminiClient(
+            key, {"g-1": '{"answer": "from_gemini_fallback"}'}, gemini_calls
+        ),
+        http_client=mock_http,
+    )
+    t1 = router1.generate_text_structured_sync(prompt="hello", model_cls=_DummyOutput, stage="s1")
+    assert t1.answer == "from_gemini_fallback"
+    assert router1.last_provider_used == "gemini"
+    assert groq_attempts[0] == 0
+
+    # 2. Still on 60s cooldown (t=110): OpenRouter skipped, Gemini 429 -> Groq succeeds
+    now[0] = 110.0
+    router1._gemini_slots[0].cooldown_until = 0.0
+    router_t2 = LLMRouter(
+        openrouter_keys=["or-1"],
+        openrouter_enabled=True,
+        gemini_keys=["g-1"],
+        groq_keys=["q-1"],
+        time_fn=lambda: now[0],
+        gemini_client_factory=lambda key: _FakeGeminiClient(
+            key, {"g-1": RuntimeError("429 quota")}, gemini_calls
+        ),
+        http_client=mock_http,
+    )
+    router_t2._openrouter_slots[0].cooldown_until = 160.0
+    t2 = router_t2.generate_text_structured_sync(prompt="hello2", model_cls=_DummyOutput, stage="s2")
+    assert t2.answer == "from_groq_fallback"
+    assert router_t2.last_provider_used == "groq"
+
+    # 3. OpenRouter JSON fence + repair retry succeeds on fresh router after cooldown
+    now[0] = 200.0
+    router3 = LLMRouter(
+        openrouter_keys=["or-1"],
+        openrouter_enabled=True,
+        gemini_keys=[],
+        groq_keys=[],
+        time_fn=lambda: now[0],
+        http_client=mock_http,
+    )
+    t3 = router3.generate_text_structured_sync(prompt="repair", model_cls=_DummyOutput, stage="s3")
+    assert t3.answer == "repaired_or"
+    assert router3.last_provider_used == "openrouter"
+
+    # 4. Multimodal never falls back to Groq even when OpenRouter and Gemini fail
+    def fail_or(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"error": {"message": "rate limit"}})
+
+    router_mm = LLMRouter(
+        openrouter_keys=["or-1"],
+        openrouter_enabled=True,
+        gemini_keys=["g-1"],
+        groq_keys=["q-1"],
+        gemini_client_factory=lambda key: _FakeGeminiClient(
+            key, {"g-1": RuntimeError("429 quota")}, gemini_calls
+        ),
+        http_client=httpx.Client(transport=httpx.MockTransport(fail_or)),
+    )
+    with pytest.raises(LLMQuotaExhaustedError):
+        router_mm.generate_multimodal_structured_sync(
+            file_path=img_path, prompt="read", model_cls=_DummyOutput
+        )
