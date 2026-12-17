@@ -489,7 +489,34 @@ class CaseDocumentRecord(BaseModel):
     extraction: Optional[GeminiLandDocumentExtraction] = None
     family_summary: Optional[FamilyDocumentSummary] = None
     cache_hit: bool = False
+    is_encrypted: bool = False
+    enc_key_version: Optional[str] = None
+    cipher_size_bytes: Optional[int] = None
     created_at: str
+
+
+class EncryptedFileEntry(BaseModel):
+    neutral_alias: str
+    mime_type: str
+    size_bytes: int
+    cipher_size_bytes: int
+    nonce_fingerprint: str
+    key_version: str
+    encrypt_ms: float
+
+
+class EncryptionSummary(BaseModel):
+    enabled: bool
+    algorithm: str
+    key_version: str
+    aad_binding: str
+    transit_mode: str
+    pqc_tls_proxy: str
+    pqc_signing_ready: bool
+    total_encrypt_ms: float
+    plaintext_bytes_total: int
+    ciphertext_bytes_total: int
+    files: List[EncryptedFileEntry] = Field(default_factory=list)
 
 
 class StageProgressItem(BaseModel):
@@ -567,6 +594,7 @@ class CaseDetail(BaseModel):
     latest_audit: Optional[AuditResultPayload] = None
     latest_readiness: Optional[TitleReadinessAssessment] = None
     cure_events: List[CureEventRecord] = Field(default_factory=list)
+    encryption_summary: Optional[EncryptionSummary] = None
     created_at: str
     updated_at: str
 

@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from .. import db
 from ..config import PROJECT_ROOT, Settings, get_settings
+from ..crypto import read_case_document_bytes
 from ..llm_client import LLMRouter
 from ..privacy import neutral_display_label
 from ..schemas import (
@@ -505,6 +506,14 @@ class PipelineOrchestrator:
                     and cached_before.get("extraction")
                     and cached_before.get("family_summary")
                 )
+                raw_bytes: Optional[bytes] = None
+                if not was_cache_hit:
+                    doc_with_bundle = dict(doc_row)
+                    if case_row.get("bundle_id") and not doc_with_bundle.get("bundle_id"):
+                        doc_with_bundle["bundle_id"] = case_row.get("bundle_id")
+                    raw_bytes = read_case_document_bytes(
+                        doc_with_bundle, settings=self.settings
+                    )
                 extraction, summary = self.extractor.extract_and_summarize_sync(
                     file_path=doc_path,
                     neutral_alias=neutral_alias,
@@ -512,6 +521,7 @@ class PipelineOrchestrator:
                     force_reextract=force_reextract,
                     use_cache=use_extraction_cache,
                     file_sha256=doc_row["sha256"],
+                    file_bytes=raw_bytes,
                 )
                 return idx, doc_row, extraction, summary, was_cache_hit
 

@@ -225,6 +225,13 @@ def init_db(db_path: Path) -> None:
         )
         _ensure_column(conn, "extraction_cache", "silo", "TEXT")
         _ensure_column(conn, "audit_results", "provider_trace_json", "TEXT")
+        _ensure_column(conn, "case_documents", "is_encrypted", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "case_documents", "enc_nonce_b64", "TEXT")
+        _ensure_column(conn, "case_documents", "wrapped_dek_b64", "TEXT")
+        _ensure_column(conn, "case_documents", "wrap_nonce_b64", "TEXT")
+        _ensure_column(conn, "case_documents", "enc_key_version", "TEXT")
+        _ensure_column(conn, "case_documents", "enc_aad", "TEXT")
+        _ensure_column(conn, "case_documents", "cipher_size_bytes", "INTEGER")
 
 
 def _ensure_column(
@@ -586,6 +593,13 @@ def upsert_case_document(
     extraction: Optional[Dict[str, Any]] = None,
     family_summary: Optional[Dict[str, Any]] = None,
     cache_hit: bool = False,
+    is_encrypted: Optional[bool] = None,
+    enc_nonce_b64: Optional[str] = None,
+    wrapped_dek_b64: Optional[str] = None,
+    wrap_nonce_b64: Optional[str] = None,
+    enc_key_version: Optional[str] = None,
+    enc_aad: Optional[str] = None,
+    cipher_size_bytes: Optional[int] = None,
 ) -> Dict[str, Any]:
     now = utc_now_iso()
     if extraction is None:
@@ -597,25 +611,38 @@ def upsert_case_document(
             silo = silo or cached.get("silo")
             cache_hit = True
 
+    enc_flag_param = (1 if is_encrypted else 0) if is_encrypted is not None else None
+    enc_flag_insert = enc_flag_param if enc_flag_param is not None else 0
+
     with get_connection(db_path) as conn:
         conn.execute(
             """
             INSERT INTO case_documents (
                 case_id, filename, neutral_alias, display_label, silo,
                 file_path, sha256, document_type, extraction_json,
-                family_summary_json, cache_hit, created_at
+                family_summary_json, cache_hit,
+                is_encrypted, enc_nonce_b64, wrapped_dek_b64,
+                wrap_nonce_b64, enc_key_version, enc_aad, cipher_size_bytes,
+                created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(case_id, filename) DO UPDATE SET
                 neutral_alias = excluded.neutral_alias,
                 display_label = excluded.display_label,
                 silo = excluded.silo,
-                file_path = excluded.file_path,
+                file_path = COALESCE(excluded.file_path, case_documents.file_path),
                 sha256 = excluded.sha256,
                 document_type = excluded.document_type,
                 extraction_json = excluded.extraction_json,
                 family_summary_json = excluded.family_summary_json,
                 cache_hit = excluded.cache_hit,
+                is_encrypted = COALESCE(?, case_documents.is_encrypted),
+                enc_nonce_b64 = COALESCE(excluded.enc_nonce_b64, case_documents.enc_nonce_b64),
+                wrapped_dek_b64 = COALESCE(excluded.wrapped_dek_b64, case_documents.wrapped_dek_b64),
+                wrap_nonce_b64 = COALESCE(excluded.wrap_nonce_b64, case_documents.wrap_nonce_b64),
+                enc_key_version = COALESCE(excluded.enc_key_version, case_documents.enc_key_version),
+                enc_aad = COALESCE(excluded.enc_aad, case_documents.enc_aad),
+                cipher_size_bytes = COALESCE(excluded.cipher_size_bytes, case_documents.cipher_size_bytes),
                 created_at = excluded.created_at
             """,
             (
@@ -630,7 +657,15 @@ def upsert_case_document(
                 _json_dumps(extraction),
                 _json_dumps(family_summary),
                 1 if cache_hit else 0,
+                enc_flag_insert,
+                enc_nonce_b64,
+                wrapped_dek_b64,
+                wrap_nonce_b64,
+                enc_key_version,
+                enc_aad,
+                cipher_size_bytes,
                 now,
+                enc_flag_param,
             ),
         )
         row = conn.execute(
@@ -655,6 +690,7 @@ def list_case_documents(db_path: Path, case_id: str) -> List[Dict[str, Any]]:
 
 
 def _row_to_document_dict(row: sqlite3.Row) -> Dict[str, Any]:
+    keys = row.keys()
     return {
         "id": row["id"],
         "case_id": row["case_id"],
@@ -668,6 +704,13 @@ def _row_to_document_dict(row: sqlite3.Row) -> Dict[str, Any]:
         "extraction": _json_loads(row["extraction_json"]),
         "family_summary": _json_loads(row["family_summary_json"]),
         "cache_hit": bool(row["cache_hit"]),
+        "is_encrypted": bool(row["is_encrypted"]) if "is_encrypted" in keys else False,
+        "enc_nonce_b64": row["enc_nonce_b64"] if "enc_nonce_b64" in keys else None,
+        "wrapped_dek_b64": row["wrapped_dek_b64"] if "wrapped_dek_b64" in keys else None,
+        "wrap_nonce_b64": row["wrap_nonce_b64"] if "wrap_nonce_b64" in keys else None,
+        "enc_key_version": row["enc_key_version"] if "enc_key_version" in keys else None,
+        "enc_aad": row["enc_aad"] if "enc_aad" in keys else None,
+        "cipher_size_bytes": row["cipher_size_bytes"] if "cipher_size_bytes" in keys else None,
         "created_at": row["created_at"],
     }
 

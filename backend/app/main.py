@@ -76,6 +76,10 @@ def create_app() -> FastAPI:
             "gemini_flash_model": settings.GEMINI_FLASH_MODEL,
             "gemini_pro_model": settings.GEMINI_PRO_MODEL,
             "groq_model": settings.GROQ_MODEL,
+            "encryption_enabled": settings.ENCRYPTION_ENABLED,
+            "encryption_algorithm": "AES-256-GCM" if settings.ENCRYPTION_ENABLED else "NONE",
+            "encryption_key_version": settings.ENCRYPTION_KEY_VERSION,
+            "pqc_signing_ready": settings.pqc_signing_ready,
         }
 
     @application.get("/api/health", tags=["system"])
