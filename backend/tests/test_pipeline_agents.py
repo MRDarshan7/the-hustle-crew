@@ -840,3 +840,225 @@ def test_case_status_pipeline_cache_and_upload_execution(
         assert bypass_run.status_code == 503
 
     get_settings.cache_clear()
+
+
+def test_deterministic_deceased_pattadar_absent_heir_and_kist_separation() -> None:
+    extractions = [
+        GeminiLandDocumentExtraction(
+            source_file="document_02.pdf",
+            document_type=DocumentType.PATTA_CHITTA,
+            language_detected=["ta", "en"],
+            extracted_fields=ExtractedFields(
+                patta_number="814",
+                parties=[ExtractedParty(role="Registered Pattadar", name="K. Subramaniyan")],
+            ),
+            anomalies_observed=[],
+        ),
+        GeminiLandDocumentExtraction(
+            source_file="document_03.png",
+            document_type=DocumentType.VAO_ADANGAL,
+            language_detected=["ta"],
+            extracted_fields=ExtractedFields(
+                patta_number="814",
+                handwritten_margin_notes=[
+                    "பட்டாதாரர் K. Subramanian இறந்துவிட்டார் (12/03/2011).",
+                    "பட்டா 814-ல் வாரிசு மாற்றம் செய்யப்படவில்லை! (No Legal Heir mutation done!)",
+                    "4-வது வாரிசு D. Meenakshi (Singapore - ABSENT) சம்மதம் இல்லை.",
+                    "நிலுவை கஸ்து Rs. 420/- (பசலி 1432-1434).",
+                ],
+            ),
+            anomalies_observed=[],
+        ),
+        GeminiLandDocumentExtraction(
+            source_file="document_04.pdf",
+            document_type=DocumentType.ENCUMBRANCE_CERTIFICATE,
+            language_detected=["en"],
+            extracted_fields=ExtractedFields(
+                encumbrance_entries=[
+                    EncumbranceEntry(
+                        doc_no_year="3915/2008",
+                        nature="Simple Mortgage",
+                        executant="K. Subramanian",
+                        claimant="Tambaram PACCS",
+                        discharge_recorded=False,
+                    )
+                ]
+            ),
+        ),
+        GeminiLandDocumentExtraction(
+            source_file="document_06.png",
+            document_type=DocumentType.FAMILY_KOORCHIT,
+            language_detected=["ta", "en"],
+            extracted_fields=ExtractedFields(),
+        ),
+    ]
+    # Simulate failover case where patta_mutated returned None
+    lineage = TitleLineageGraph(case_id="CASE-SAFE", patta_mutated=None)
+    det = run_deterministic_audit_checks(extractions, lineage)
+    by_cat = {d.category: d for d in det.discrepancies}
+    assert DiscrepancyCategory.UNMUTATED_DECEASED_PATTADAR in by_cat
+    assert DiscrepancyCategory.ABSENT_CO_HEIR_UNPARTITIONED in by_cat
+    assert DiscrepancyCategory.UNRELEASED_MORTGAGE_ENCUMBRANCE in by_cat
+    assert len(det.kist_notes) == 1
+    assert "kist" not in by_cat[DiscrepancyCategory.UNRELEASED_MORTGAGE_ENCUMBRANCE].summary.lower()
+
+
+def test_sanitize_artifact_markdown_removes_stray_bold() -> None:
+    from backend.app.agents.cure_planner import sanitize_artifact_markdown
+
+    raw = (
+        "**Respected Sir/Madam,\n\n"
+        "Subject: **Request for Patta Mutation**\n\n"
+        "Please **verify records and submit **Doc 01**."
+    )
+    cleaned = sanitize_artifact_markdown(raw)
+    assert cleaned.startswith("Respected Sir/Madam,")
+    assert "**Request for Patta Mutation**" in cleaned
+    assert "**Doc 01**" in cleaned
+    for para in cleaned.split("\n\n"):
+        assert para.count("**") % 2 == 0
+
+
+def test_decoupled_extraction_cache_vs_pipeline_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from backend.app.agents.cure_planner import CurePlanningOutput, DraftedArtifactItem
+    from backend.app.agents.discrepancy_auditor import AuditSynthesisOutput
+    from backend.app.agents.lineage_graph import ExtractedHeirCandidate, LineageSynthesisOutput
+    from backend.app.agents.orchestrator import PipelineOrchestrator
+    from backend.app.agents.silo_extractor import DocumentExtractionBundle, EXTRACTOR_VERSION
+    from backend.app.schemas import FamilyDocumentSummary, RegisterComparisonRow, SiloType
+
+    db_file = tmp_path / "decoupled_cache.db"
+    uploads_dir = tmp_path / "uploads"
+    monkeypatch.setenv("DATABASE_PATH", str(db_file))
+    monkeypatch.setenv("UPLOADS_DIR", str(uploads_dir))
+    monkeypatch.setenv("GEMINI_FLASH_MODEL", "gemini-3.5-flash-lite")
+    get_settings.cache_clear()
+
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x02\x00\x00\x00\x02\x08\x02\x00\x00\x00\xfd\xd4\x9as"
+    app = create_app()
+    with TestClient(app) as client:
+        up1 = client.post(
+            "/api/cases/upload",
+            data={"case_name": "Upload Run 1"},
+            files=[("files", ("doc_a.png", png_bytes, "image/png"))],
+        )
+        cid1 = up1.json()["case_id"]
+        up2 = client.post(
+            "/api/cases/upload",
+            data={"case_name": "Upload Run 2"},
+            files=[("files", ("doc_b.png", png_bytes, "image/png"))],
+        )
+        cid2 = up2.json()["case_id"]
+
+        mm_calls = [0]
+        text_calls = [0]
+
+        class _CountingRouter:
+            last_key_slot = "gemini:key#1"
+            stage_trace = {"agent1": {"provider": "gemini", "key_slot": "gemini:key#1"}}
+
+            def generate_multimodal_structured_sync(self, **kwargs):
+                del kwargs
+                mm_calls[0] += 1
+                return DocumentExtractionBundle(
+                    extraction=GeminiLandDocumentExtraction(
+                        source_file="document_01.png",
+                        document_type=DocumentType.PATTA_CHITTA,
+                        language_detected=["ta", "en"],
+                        extracted_fields=ExtractedFields(
+                            patta_number="500",
+                            survey_numbers=["44/1"],
+                            extent=ExtractedExtent(acres=1.0),
+                            parties=[ExtractedParty(role="Pattadar", name="S. Rani")],
+                        ),
+                    ),
+                    family_summary=FamilyDocumentSummary(
+                        document_purpose_en="Patta extract",
+                        document_purpose_ta="பட்டா நகல்",
+                        plain_summary_en="Sole owner S. Rani.",
+                        plain_summary_ta="எஸ். ராணி பெயரில் உள்ளது.",
+                    ),
+                )
+
+            async def generate_text_structured(self, *, model_cls, **kwargs):
+                del kwargs
+                text_calls[0] += 1
+                if model_cls is LineageSynthesisOutput:
+                    return LineageSynthesisOutput(
+                        heirs=[
+                            ExtractedHeirCandidate(
+                                name="S. Rani",
+                                relationship="Self",
+                                status=HeirStatus.SOLE_OWNER,
+                                consent_obtained=True,
+                            )
+                        ],
+                        patta_mutated=True,
+                    )
+                if model_cls is AuditSynthesisOutput:
+                    return AuditSynthesisOutput(
+                        register_rows=[
+                            RegisterComparisonRow(
+                                source_alias="document_01.png",
+                                display_label="Document 01",
+                                silo=SiloType.TALUK_OFFICE,
+                                document_type="PATTA_CHITTA",
+                                owner_name="S. Rani",
+                                survey_number="44/1",
+                                extent_acres=1.0,
+                                is_consistent=True,
+                            )
+                        ],
+                        discrepancies=[],
+                    )
+                if model_cls is CurePlanningOutput:
+                    return CurePlanningOutput(
+                        cure_actions=[],
+                        co_heir_brief_en="Clean.",
+                        co_heir_brief_ta="சுத்தமான பட்டா.",
+                        artifacts=[
+                            DraftedArtifactItem(
+                                artifact_type="tahsildar_mutation_petition",
+                                title="Petition",
+                                content_markdown="# Clean",
+                            )
+                        ],
+                    )
+                raise AssertionError(model_cls)
+
+        orch = PipelineOrchestrator(settings=get_settings(), router=_CountingRouter())  # type: ignore[arg-type]
+        # Run 1 (cold): 1 multimodal + 3 text calls
+        asyncio.run(orch.run_case(cid1, use_cache=False, force_reextract=False))
+        assert mm_calls[0] == 1
+        assert text_calls[0] == 3
+
+        # Run 2 (use_cache=False, force_reextract=False): reuses Agent 1 extraction_cache (same model/version/sha) while running Agents 2-4 live!
+        asyncio.run(orch.run_case(cid2, use_cache=False, force_reextract=False))
+        assert mm_calls[0] == 1
+        assert text_calls[0] == 6
+
+        # If model changes, extraction_cache for old model does NOT match -> re-runs Agent 1!
+        monkeypatch.setenv("GEMINI_FLASH_MODEL", "gemini-3-flash-preview")
+        get_settings.cache_clear()
+        orch_other_model = PipelineOrchestrator(settings=get_settings(), router=_CountingRouter())  # type: ignore[arg-type]
+        asyncio.run(orch_other_model.run_case(cid2, use_cache=False, force_reextract=False))
+        assert mm_calls[0] == 2
+
+        # force_reextract=True bypasses extraction_cache even on matching model
+        monkeypatch.setenv("GEMINI_FLASH_MODEL", "gemini-3.5-flash-lite")
+        get_settings.cache_clear()
+        row = db.get_cached_extraction_by_sha256(
+            db_file,
+            db.list_case_documents(db_file, cid2)[0]["sha256"],
+            extractor_version=EXTRACTOR_VERSION,
+            model_name="gemini-3-flash-preview",
+        )
+        assert row is not None
+        orch2 = PipelineOrchestrator(settings=get_settings(), router=_CountingRouter())  # type: ignore[arg-type]
+        asyncio.run(orch2.run_case(cid2, use_cache=False, force_reextract=True))
+        assert mm_calls[0] == 3
+
+    get_settings.cache_clear()

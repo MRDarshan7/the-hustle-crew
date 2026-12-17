@@ -62,6 +62,37 @@ Tasks:
 4. Format Markdown cleanly: never leave unclosed `**` bold markers (keep salutations like `Respected Sir/Madam,` as plain text, not `**Respected Sir/Madam,`)."""
 
 
+def _strip_unmatched_bold_in_line(line: str) -> str:
+    """Pair valid CommonMark '**' spans on a single line and remove only unmatched markers."""
+    positions = [m.start() for m in re.finditer(r"\*\*", line)]
+    if len(positions) % 2 == 0:
+        return line
+    if len(positions) == 1:
+        idx = positions[0]
+        return line[:idx] + line[idx + 2 :]
+
+    # Stack match: opening '**' has non-whitespace after it; closing '**' has non-whitespace before it.
+    open_stack: List[int] = []
+    unmatched: List[int] = []
+    for pos in positions:
+        before = line[pos - 1] if pos > 0 else " "
+        after = line[pos + 2] if pos + 2 < len(line) else " "
+        can_close = not before.isspace()
+        can_open = not after.isspace()
+        if can_close and open_stack:
+            open_stack.pop()
+        elif can_open:
+            open_stack.append(pos)
+        else:
+            unmatched.append(pos)
+
+    to_remove = sorted(set(unmatched + open_stack), reverse=True)
+    result = line
+    for pos in to_remove:
+        result = result[:pos] + result[pos + 2 :]
+    return result
+
+
 def sanitize_artifact_markdown(text: str) -> str:
     """Remove stray unmatched '**' markers so drafted petitions render cleanly in Markdown."""
     if not text:
@@ -71,19 +102,7 @@ def sanitize_artifact_markdown(text: str) -> str:
     fixed_paragraphs: List[str] = []
     for para in paragraphs:
         if para.count("**") % 2 == 1:
-            lines = para.split("\n")
-            fixed_lines: List[str] = []
-            for ln in lines:
-                if ln.count("**") % 2 == 1:
-                    stripped = ln.lstrip()
-                    if stripped.startswith("**") and ln.count("**") == 1:
-                        ln = ln.replace("**", "", 1)
-                    else:
-                        idx = ln.rfind("**")
-                        if idx != -1:
-                            ln = ln[:idx] + ln[idx + 2 :]
-                fixed_lines.append(ln)
-            para = "\n".join(fixed_lines)
+            para = "\n".join(_strip_unmatched_bold_in_line(ln) for ln in para.split("\n"))
         fixed_paragraphs.append(para)
     return "\n\n".join(fixed_paragraphs)
 
