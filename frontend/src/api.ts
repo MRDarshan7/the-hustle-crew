@@ -14,10 +14,10 @@ import type {
   TitleReadinessAssessment,
 } from "./types";
 
-const API_BASE = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL ?? "").replace(
-  /\/$/,
-  ""
-);
+export const API_BASE_URL = (
+  (import.meta as unknown as { env?: Record<string, string> }).env
+    ?.VITE_API_BASE_URL || ""
+).replace(/\/+$/, "");
 
 export class ApiError extends Error {
   status: number;
@@ -31,7 +31,7 @@ export class ApiError extends Error {
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(`${API_BASE}${path}`, init);
+  const resp = await fetch(`${API_BASE_URL}${path}`, init);
   if (!resp.ok) {
     let detail = `Request failed (${resp.status})`;
     try {
@@ -54,7 +54,15 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 export function resolvePreviewUrl(url?: string | null): string | null {
   if (!url) return null;
   if (url.startsWith("http://") || url.startsWith("https://")) return url;
-  return `${API_BASE}${url}`;
+  return `${API_BASE_URL}${url}`;
+}
+
+export async function checkHealth(signal?: AbortSignal): Promise<HealthResponse> {
+  const resp = await fetch(`${API_BASE_URL}/api/health`, { signal });
+  if (!resp.ok) {
+    throw new ApiError(resp.status, `Health check failed (${resp.status})`);
+  }
+  return (await resp.json()) as HealthResponse;
 }
 
 export function getHealth(): Promise<HealthResponse> {
@@ -191,11 +199,11 @@ export function getCasePetition(
 }
 
 export function getPetitionDownloadUrl(caseId: string, petitionType: string): string {
-  return `${API_BASE}/api/cases/${encodeURIComponent(caseId)}/petitions/${encodeURIComponent(petitionType)}?download=true`;
+  return `${API_BASE_URL}/api/cases/${encodeURIComponent(caseId)}/petitions/${encodeURIComponent(petitionType)}?download=true`;
 }
 
 export function getDossierManifestDownloadUrl(caseId: string): string {
-  return `${API_BASE}/api/cases/${encodeURIComponent(caseId)}/dossier-signature?download=1`;
+  return `${API_BASE_URL}/api/cases/${encodeURIComponent(caseId)}/dossier-signature?download=1`;
 }
 
 export async function downloadDossierManifest(caseId: string): Promise<void> {

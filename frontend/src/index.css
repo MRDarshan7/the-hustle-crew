@@ -91,3 +91,16 @@
   background-color: #d6d3d1;
   border-radius: 9999px;
 }
+
+@keyframes wakeSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.animate-wake-bar {
+  animation: wakeSlide 1.5s ease-in-out infinite;
+}

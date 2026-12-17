@@ -8,6 +8,7 @@ import {
   uploadCaseDocuments,
 } from "./api";
 import { CasesView } from "./components/CasesView";
+import { BackendWakeGate } from "./components/BackendWakeGate";
 import { CureReadinessView } from "./components/CureReadinessView";
 import { DocumentLockerView } from "./components/DocumentLockerView";
 import { EncryptingOverlay } from "./components/EncryptingOverlay";
@@ -65,6 +66,7 @@ export default function App() {
     caseId: null,
     useCache: true,
   });
+  const [backendReady, setBackendReady] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const refreshLists = async () => {
@@ -85,8 +87,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void refreshLists();
-  }, []);
+    if (backendReady) {
+      void refreshLists();
+    }
+  }, [backendReady]);
 
   const navigate = (tab: ViewTab) => {
     window.location.hash = `#/${tab}`;
@@ -248,7 +252,8 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#FDFCF8] text-[#292524]">
+    <BackendWakeGate onReady={() => setBackendReady(true)}>
+      <div className="min-h-screen bg-[#FDFCF8] text-[#292524]">
       <FloatingNav
         activeTab={activeTab}
         onNavigate={navigate}
@@ -332,6 +337,7 @@ export default function App() {
           void handleStartUpload(files, caseName, useCache)
         }
       />
-    </div>
+      </div>
+    </BackendWakeGate>
   );
 }
