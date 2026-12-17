@@ -315,6 +315,34 @@ def get_case(db_path: Path, case_id: str) -> Optional[Dict[str, Any]]:
     return _row_to_case_dict(row)
 
 
+def get_latest_completed_case_for_bundle(
+    db_path: Path,
+    bundle_id: str,
+) -> Optional[Dict[str, Any]]:
+    """Return the latest finished/scored case matching a bundle_id, or None."""
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT c.*
+            FROM cases c
+            WHERE c.bundle_id = ?
+              AND c.current_stage = 'DONE'
+              AND EXISTS (
+                  SELECT 1 FROM readiness_assessments r WHERE r.case_id = c.case_id
+              )
+              AND EXISTS (
+                  SELECT 1 FROM audit_results a WHERE a.case_id = c.case_id
+              )
+            ORDER BY c.updated_at DESC, c.created_at DESC
+            LIMIT 1
+            """,
+            (bundle_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    return _row_to_case_dict(row)
+
+
 def list_cases(db_path: Path) -> List[Dict[str, Any]]:
     with get_connection(db_path) as conn:
         rows = conn.execute(

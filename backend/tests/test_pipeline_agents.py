@@ -1253,3 +1253,77 @@ def test_openrouter_to_gemini_to_groq_failover_and_repair(tmp_path: Path) -> Non
         router_mm.generate_multimodal_structured_sync(
             file_path=img_path, prompt="read", model_cls=_DummyOutput
         )
+
+
+def test_from_bundle_reuse_existing_avoids_duplicate_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "reuse_bundle.db"
+    uploads_dir = tmp_path / "uploads"
+    monkeypatch.setenv("DATABASE_PATH", str(db_file))
+    monkeypatch.setenv("UPLOADS_DIR", str(uploads_dir))
+    get_settings.cache_clear()
+
+    app = create_app()
+    with TestClient(app) as client:
+        # 1. Create initial bundle case (not yet completed -> reuse_existing=true creates a fresh one once)
+        r1 = client.post("/api/cases/from-bundle/bundle_c_clean_control?reuse_existing=true")
+        assert r1.status_code == 201
+        cid1 = r1.json()["case_id"]
+        assert len(client.get("/api/cases").json()) == 1
+
+        # 2. Mark case as completed with persisted audit & readiness
+        db.save_audit_result(
+            db_file,
+            case_id=cid1,
+            pipeline_mode="CACHED_DOCSET",
+            discrepancy_count=0,
+            audit_payload={
+                "audit_id": "AUD-REUSE-1",
+                "case_id": cid1,
+                "pipeline_mode": "CACHED_DOCSET",
+                "discrepancy_count": 0,
+                "language_detected": ["ta", "en"],
+                "discrepancies": [],
+                "cure_actions": [],
+                "created_at": db.utc_now_iso(),
+            },
+        )
+        db.save_readiness_assessment(
+            db_file,
+            case_id=cid1,
+            title_readiness_score=96,
+            overall_status=ReadinessOverallStatus.READY.value,
+            collateral_status=CollateralStatus.COLLATERAL_ELIGIBLE.value,
+            assessment={
+                "case_id": cid1,
+                "title_readiness_score": 96,
+                "overall_status": "READY",
+                "collateral_status": "COLLATERAL_ELIGIBLE",
+                "fair_sale_readiness": {"score": 96, "status": "READY", "blocking_issues": [], "unlock_steps": []},
+                "inheritance_readiness": {"score": 96, "status": "READY", "blocking_issues": [], "unlock_steps": []},
+                "bank_pledge_readiness": {"score": 96, "status": "READY", "blocking_issues": [], "unlock_steps": []},
+                "dispute_delay_risk": {
+                    "risk_level": "LOW",
+                    "resolution_path_type": "ADMINISTRATIVE_OR_CONSENSUAL",
+                },
+                "resolution_path": ["ADMINISTRATIVE_OR_CONSENSUAL"],
+                "authority_dossier_required": False,
+                "legal_disclaimer": "Disclaimer",
+            },
+        )
+        db.update_case_stage(
+            db_file,
+            cid1,
+            current_stage="DONE",
+            stage_progress=[],
+            run_mode="LIVE",
+        )
+
+        # 3. Reopening with reuse_existing=true must return cid1 (HTTP 200) and NOT increase cases count!
+        r2 = client.post("/api/cases/from-bundle/bundle_c_clean_control?reuse_existing=true")
+        assert r2.status_code == 200
+        assert r2.json()["case_id"] == cid1
+        assert len(client.get("/api/cases").json()) == 1
+
+    get_settings.cache_clear()
