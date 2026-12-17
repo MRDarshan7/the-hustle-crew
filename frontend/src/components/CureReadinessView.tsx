@@ -58,6 +58,56 @@ const TRACK_ORDER: ResolutionTrack[] = [
   "CIVIL_COURT_MATTER",
 ];
 
+function stripUnmatchedBoldInLine(line: string): string {
+  const positions: number[] = [];
+  for (let i = 0; i < line.length - 1; i += 1) {
+    if (line[i] === "*" && line[i + 1] === "*") {
+      positions.push(i);
+      i += 1;
+    }
+  }
+  if (positions.length % 2 === 0) return line;
+  if (positions.length === 1) {
+    const idx = positions[0];
+    return line.slice(0, idx) + line.slice(idx + 2);
+  }
+  const openStack: number[] = [];
+  const unmatched: number[] = [];
+  for (const pos of positions) {
+    const before = pos > 0 ? line[pos - 1] : " ";
+    const after = pos + 2 < line.length ? line[pos + 2] : " ";
+    const canClose = !/\s/.test(before);
+    const canOpen = !/\s/.test(after);
+    if (canClose && openStack.length > 0) {
+      openStack.pop();
+    } else if (canOpen) {
+      openStack.push(pos);
+    } else {
+      unmatched.push(pos);
+    }
+  }
+  const toRemove = [...unmatched, ...openStack].sort((a, b) => b - a);
+  let res = line;
+  for (const pos of toRemove) {
+    res = res.slice(0, pos) + res.slice(pos + 2);
+  }
+  return res;
+}
+
+function sanitizeDisplayMarkdown(raw: string): string {
+  const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  return normalized
+    .split("\n\n")
+    .map((para) => {
+      const markerCount = (para.match(/\*\*/g) ?? []).length;
+      if (markerCount % 2 === 1) {
+        return para.split("\n").map(stripUnmatchedBoldInLine).join("\n");
+      }
+      return para;
+    })
+    .join("\n\n");
+}
+
 function ScoreRing({ score }: { score: number }) {
   const radius = 38;
   const circumference = 2 * Math.PI * radius;
@@ -683,7 +733,7 @@ export function CureReadinessView({
           ) : currentArtifact ? (
             <article className="font-tamil prose prose-sm max-w-none text-[#292524] [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:mt-4 [&_h2]:text-base [&_h2]:font-semibold [&_h3]:mt-3 [&_h3]:text-sm [&_h3]:font-semibold [&_p]:my-2 [&_p]:text-[13.5px] [&_table]:my-3 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-[#E7E5E4] [&_td]:px-2.5 [&_td]:py-1.5 [&_td]:text-xs [&_th]:border [&_th]:border-[#E7E5E4] [&_th]:bg-[#F6F4EE] [&_th]:px-2.5 [&_th]:py-1.5 [&_th]:text-left [&_th]:text-xs [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5">
               <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                {currentArtifact.content_markdown}
+                {sanitizeDisplayMarkdown(currentArtifact.content_markdown)}
               </ReactMarkdown>
             </article>
           ) : (

@@ -11,15 +11,41 @@ interface PipelineProgressOverlayProps {
   subtitle?: string;
 }
 
-const STAGE_LABELS: Record<string, string> = {
-  AGENT_1_EXTRACT: "Agent 1 — Multimodal EN/TA Extraction & Family Reader",
-  AGENT_2_LINEAGE: "Agent 2 — Hand-to-Hand Lineage & Co-Heir Branches",
-  AGENT_3_AUDIT: "Agent 3 — Cross-Register Checks & Discrepancy Matrix",
-  AGENT_4_CURE: "Agent 4 — Cure Roadmap, EN/TA Brief & Draft Petitions",
-  AGENT_5_SCORE: "Agent 5 — Deterministic 3-Pillar Readiness Scorer",
+interface StageMeta {
+  title: string;
+  shortName: string;
+  subtitle: string;
+}
+
+const STAGE_META: Record<string, StageMeta> = {
+  AGENT_1_EXTRACT: {
+    title: "Agent 1 — Document Extractor",
+    shortName: "Document Extractor",
+    subtitle: "Reads Tamil & English scans and writes family summaries",
+  },
+  AGENT_2_LINEAGE: {
+    title: "Agent 2 — Lineage Mapper",
+    shortName: "Lineage Mapper",
+    subtitle: "Builds ownership timeline, spelling clusters & co-heir branches",
+  },
+  AGENT_3_AUDIT: {
+    title: "Agent 3 — Discrepancy Auditor",
+    shortName: "Discrepancy Auditor",
+    subtitle: "Runs math checks & cross-register conflict audit",
+  },
+  AGENT_4_CURE: {
+    title: "Agent 4 — Cure & Petition Drafter",
+    shortName: "Cure & Petition Drafter",
+    subtitle: "Drafts cure steps, EN/TA brief, petitions & court dossier",
+  },
+  AGENT_5_SCORE: {
+    title: "Agent 5 — Readiness Scorer",
+    shortName: "Readiness Scorer",
+    subtitle: "Scores Fair Sale, Inheritance & Bank Pledge pillars",
+  },
 };
 
-const DEFAULT_STAGES: StageProgressItem[] = Object.keys(STAGE_LABELS).map((stage) => ({
+const DEFAULT_STAGES: StageProgressItem[] = Object.keys(STAGE_META).map((stage) => ({
   stage,
   status: "PENDING",
   elapsed_ms: null,
@@ -88,7 +114,14 @@ export function PipelineProgressOverlay({
               <h2 className="text-lg font-semibold text-[#292524]">{title}</h2>
               <p className="text-xs text-[#78716C]">
                 {statusSnap?.run_mode
-                  ? `Mode: ${statusSnap.run_mode} · Stage: ${statusSnap.current_stage}`
+                  ? `Mode: ${statusSnap.run_mode} · Active: ${
+                      STAGE_META[statusSnap.current_stage]?.shortName ??
+                      (statusSnap.current_stage === "DONE"
+                        ? "Complete"
+                        : statusSnap.current_stage === "FAILED"
+                        ? "Failed"
+                        : statusSnap.current_stage)
+                    }`
                   : subtitle}
               </p>
             </div>
@@ -102,7 +135,9 @@ export function PipelineProgressOverlay({
 
         <ol className="mt-5 space-y-2.5">
           {stages.map((item) => {
-            const label = STAGE_LABELS[item.stage] ?? item.stage;
+            const meta = STAGE_META[item.stage];
+            const label = meta?.title ?? item.stage;
+            const stageSubtitle = meta?.subtitle;
             const isDone = item.status === "DONE";
             const isCached = item.status === "CACHED";
             const isRunning = item.status === "RUNNING";
@@ -138,8 +173,11 @@ export function PipelineProgressOverlay({
                     </span>
                     <div>
                       <p className="text-xs font-semibold leading-snug">{label}</p>
+                      {stageSubtitle && (
+                        <p className="mt-0.5 text-[11px] opacity-75">{stageSubtitle}</p>
+                      )}
                       {(item.detail || item.provider_slot) && (
-                        <p className="mt-0.5 text-[11px] opacity-85">
+                        <p className="mt-0.5 text-[11px] font-medium opacity-90">
                           {[item.detail, item.provider_slot]
                             .filter(Boolean)
                             .join(" · ")}

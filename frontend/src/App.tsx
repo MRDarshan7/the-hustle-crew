@@ -146,10 +146,31 @@ export default function App() {
     }
   };
 
-  const handleUploadedCaseReady = async (detail: CaseDetail) => {
-    setActiveCase(detail);
-    await refreshLists();
-    navigate("locker");
+  const handleUploadCreated = async (caseId: string) => {
+    setErrorBanner(null);
+    setIsRunningPipeline(true);
+    setRunningCaseId(caseId);
+    try {
+      const analyzed = await runCasePipeline(caseId, {
+        useCache: false,
+        forceReextract: false,
+      });
+      setActiveCase(analyzed);
+      await refreshLists();
+      navigate("locker");
+    } catch (err) {
+      await refreshLists();
+      setErrorBanner(
+        err instanceof ApiError
+          ? `Uploaded pipeline error (${err.status}): ${err.detail}`
+          : err instanceof Error
+          ? err.message
+          : "Failed to analyze uploaded documents."
+      );
+    } finally {
+      setIsRunningPipeline(false);
+      setRunningCaseId(null);
+    }
   };
 
   return (
@@ -229,7 +250,7 @@ export default function App() {
       <UploadModal
         open={uploadModalOpen}
         onClose={() => setUploadModalOpen(false)}
-        onCaseReady={handleUploadedCaseReady}
+        onUploadCreated={(caseId) => void handleUploadCreated(caseId)}
       />
     </div>
   );
