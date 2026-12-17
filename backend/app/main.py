@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from . import db
 from .config import get_settings
 from .routers import cases as cases_router
+from .routers import security as security_router
 
 
 @asynccontextmanager
@@ -51,6 +52,7 @@ def create_app() -> FastAPI:
         )
 
     application.include_router(cases_router.router)
+    application.include_router(security_router.router)
 
     def _health_payload() -> Dict[str, Any]:
         resolved_bundles = settings.resolved_bundles_dir

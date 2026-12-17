@@ -84,6 +84,11 @@ class Settings(BaseSettings):
     ENCRYPTION_KEY_VERSION: str = "v1"
     LANDTITLE_MASTER_KEY: Optional[str] = None
 
+    # Optional ML-DSA-65 Detached Dossier Signing
+    PQC_SIGNING_ENABLED: bool = True
+    PQC_MLDSA_SEED_B64: Optional[str] = None
+    PQC_MLDSA_PUBKEY_B64: Optional[str] = None
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def _parse_cors_origins(cls, value: Any) -> List[str]:
@@ -129,7 +134,7 @@ class Settings(BaseSettings):
         s = str(value).strip() if value is not None else ""
         return s or DEFAULT_OPENROUTER_MODEL
 
-    @field_validator("OPENROUTER_ENABLED", "ENCRYPTION_ENABLED", mode="before")
+    @field_validator("OPENROUTER_ENABLED", "ENCRYPTION_ENABLED", "PQC_SIGNING_ENABLED", mode="before")
     @classmethod
     def _default_openrouter_enabled(cls, value: Any) -> Any:
         if value is None or (isinstance(value, str) and not value.strip()):
@@ -209,10 +214,15 @@ class Settings(BaseSettings):
 
     @property
     def pqc_signing_ready(self) -> bool:
+        if not self.PQC_SIGNING_ENABLED:
+            return False
         try:
-            from cryptography.hazmat.primitives.asymmetric import mldsa
+            from .pqc_signer import is_mldsa65_supported, validate_seed_b64
 
-            return hasattr(mldsa, "MLDSA65PrivateKey")
+            if not is_mldsa65_supported():
+                return False
+            validate_seed_b64(self.PQC_MLDSA_SEED_B64)
+            return True
         except Exception:
             return False
 

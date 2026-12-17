@@ -1090,6 +1090,30 @@ def get_latest_case_artifact(
     return dict(row) if row is not None else None
 
 
+def list_latest_case_artifacts(
+    db_path: Path, case_id: str
+) -> List[Dict[str, Any]]:
+    """Return the latest saved artifact record per artifact_type for a case."""
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM case_artifacts
+            WHERE case_id = ?
+            ORDER BY created_at DESC, artifact_id DESC
+            """,
+            (case_id,),
+        ).fetchall()
+    seen_types = set()
+    latest: List[Dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        atype = item.get("artifact_type")
+        if atype and atype not in seen_types:
+            seen_types.add(atype)
+            latest.append(item)
+    return latest
+
+
 def clear_case_artifacts(db_path: Path, case_id: str) -> None:
     with get_connection(db_path) as conn:
         conn.execute("DELETE FROM case_artifacts WHERE case_id = ?", (case_id,))
