@@ -9,12 +9,14 @@ import {
   Plus,
   Scale,
   ShieldAlert,
+  ShieldCheck,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   ApiError,
+  downloadDossierManifest,
   getCase,
   getCasePetition,
   getPetitionDownloadUrl,
@@ -704,6 +706,15 @@ export function CureReadinessView({
                 <Download className="h-3.5 w-3.5" />
                 <span>Download .md</span>
               </a>
+              <button
+                type="button"
+                title="Detached ML-DSA-65 tamper-evidence manifest"
+                onClick={() => void downloadDossierManifest(activeCase.case_id)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#D4CEE6] bg-[#EFEDF4] px-3.5 py-1.5 text-xs font-medium text-[#433878] hover:bg-[#E4E0EE]"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>Signed Manifest (.pqc.json)</span>
+              </button>
             </div>
           )}
         </div>

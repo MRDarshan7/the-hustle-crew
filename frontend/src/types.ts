@@ -93,6 +93,10 @@ export interface HealthResponse {
   gemini_flash_model: string;
   gemini_pro_model: string;
   groq_model: string;
+  encryption_enabled?: boolean;
+  encryption_algorithm?: string;
+  encryption_key_version?: string;
+  pqc_signing_ready?: boolean;
 }
 
 export interface Jurisdiction {
@@ -200,7 +204,34 @@ export interface CaseDocumentRecord {
   extraction?: GeminiLandDocumentExtraction | null;
   family_summary?: FamilyDocumentSummary | null;
   cache_hit: boolean;
+  is_encrypted?: boolean;
+  enc_key_version?: string | null;
+  cipher_size_bytes?: number | null;
   created_at: string;
+}
+
+export interface EncryptedFileEntry {
+  neutral_alias: string;
+  mime_type: string;
+  size_bytes: number;
+  cipher_size_bytes: number;
+  nonce_fingerprint: string;
+  key_version: string;
+  encrypt_ms: number;
+}
+
+export interface EncryptionSummary {
+  enabled: boolean;
+  algorithm: string;
+  key_version: string;
+  aad_binding: string;
+  transit_mode: string;
+  pqc_tls_proxy: string;
+  pqc_signing_ready: boolean;
+  total_encrypt_ms: number;
+  plaintext_bytes_total: number;
+  ciphertext_bytes_total: number;
+  files: EncryptedFileEntry[];
 }
 
 export interface SiloCompleteness {
@@ -456,6 +487,7 @@ export interface CaseDetail {
   latest_audit?: AuditResultPayload | null;
   latest_readiness?: TitleReadinessAssessment | null;
   cure_events: CureEventRecord[];
+  encryption_summary?: EncryptionSummary | null;
   created_at: string;
   updated_at: string;
 }

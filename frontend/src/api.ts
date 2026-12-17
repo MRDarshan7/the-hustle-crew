@@ -193,3 +193,31 @@ export function getCasePetition(
 export function getPetitionDownloadUrl(caseId: string, petitionType: string): string {
   return `${API_BASE}/api/cases/${encodeURIComponent(caseId)}/petitions/${encodeURIComponent(petitionType)}?download=true`;
 }
+
+export function getDossierManifestDownloadUrl(caseId: string): string {
+  return `${API_BASE}/api/cases/${encodeURIComponent(caseId)}/dossier-signature?download=1`;
+}
+
+export async function downloadDossierManifest(caseId: string): Promise<void> {
+  const resp = await fetch(getDossierManifestDownloadUrl(caseId));
+  if (!resp.ok) {
+    let detail = `Failed to download signed manifest (${resp.status})`;
+    try {
+      const parsed = (await resp.json()) as { detail?: string };
+      if (parsed.detail) detail = parsed.detail;
+    } catch {
+      const text = await resp.text();
+      if (text) detail = text;
+    }
+    throw new ApiError(resp.status, detail);
+  }
+  const blob = await resp.blob();
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `dossier_manifest_${caseId}.pqc.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}

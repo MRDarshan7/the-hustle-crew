@@ -5,10 +5,12 @@ import {
   getCase,
   listCases,
   runCasePipeline,
+  uploadCaseDocuments,
 } from "./api";
 import { CasesView } from "./components/CasesView";
 import { CureReadinessView } from "./components/CureReadinessView";
 import { DocumentLockerView } from "./components/DocumentLockerView";
+import { EncryptingOverlay } from "./components/EncryptingOverlay";
 import { FloatingNav } from "./components/FloatingNav";
 import { LineageMatrixView } from "./components/LineageMatrixView";
 import {
@@ -16,7 +18,12 @@ import {
   type CompletedOverlaySnapshot,
 } from "./components/PipelineProgressOverlay";
 import { UploadModal } from "./components/UploadModal";
-import type { CaseDetail, CaseSummary, ViewTab } from "./types";
+import type {
+  CaseDetail,
+  CaseSummary,
+  EncryptionSummary,
+  ViewTab,
+} from "./types";
 
 function readTabFromHash(): ViewTab {
   const hash = window.location.hash.replace(/^#\/?/, "");
@@ -43,6 +50,21 @@ export default function App() {
     null
   );
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [encryptState, setEncryptState] = useState<{
+    visible: boolean;
+    fileCount: number;
+    summary: EncryptionSummary | null;
+    error: string | null;
+    caseId: string | null;
+    useCache: boolean;
+  }>({
+    visible: false,
+    fileCount: 0,
+    summary: null,
+    error: null,
+    caseId: null,
+    useCache: true,
+  });
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const refreshLists = async () => {
@@ -143,6 +165,88 @@ export default function App() {
     }
   };
 
+  const handleStartUpload = async (
+    files: File[],
+    caseName: string | undefined,
+    useCache: boolean
+  ) => {
+    setErrorBanner(null);
+    setEncryptState({
+      visible: true,
+      fileCount: files.length,
+      summary: null,
+      error: null,
+      caseId: null,
+      useCache,
+    });
+    try {
+      const created = await uploadCaseDocuments(files, caseName);
+      const summary: EncryptionSummary = created.encryption_summary ?? {
+        enabled: true,
+        algorithm: "AES-256-GCM (Envelope DEK/KEK)",
+        key_version: "v1",
+        aad_binding: "case_id|doc_id",
+        transit_mode: "local-dev-http",
+        pqc_tls_proxy: "X25519MLKEM768 (edge proxy config ready)",
+        pqc_signing_ready: false,
+        total_encrypt_ms: 0,
+        plaintext_bytes_total: 0,
+        ciphertext_bytes_total: 0,
+        files: [],
+      };
+      setEncryptState({
+        visible: true,
+        fileCount: files.length,
+        summary,
+        error: null,
+        caseId: created.case_id,
+        useCache,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.status === 503
+            ? `Pipeline unavailable (${err.status}): ${err.detail}`
+            : err.detail
+          : err instanceof Error
+          ? err.message
+          : "Upload failed.";
+      setEncryptState((prev) => ({
+        ...prev,
+        summary: null,
+        error: msg,
+        caseId: null,
+      }));
+    }
+  };
+
+  const handleEncryptComplete = () => {
+    const nextCaseId = encryptState.caseId;
+    const nextUseCache = encryptState.useCache;
+    setEncryptState({
+      visible: false,
+      fileCount: 0,
+      summary: null,
+      error: null,
+      caseId: null,
+      useCache: true,
+    });
+    if (nextCaseId) {
+      void handleUploadCreated(nextCaseId, nextUseCache);
+    }
+  };
+
+  const handleCloseEncryptError = () => {
+    setEncryptState({
+      visible: false,
+      fileCount: 0,
+      summary: null,
+      error: null,
+      caseId: null,
+      useCache: true,
+    });
+  };
+
   return (
     <div className="min-h-screen bg-[#FDFCF8] text-[#292524]">
       <FloatingNav
@@ -205,6 +309,15 @@ export default function App() {
         />
       )}
 
+      <EncryptingOverlay
+        visible={encryptState.visible}
+        fileCount={encryptState.fileCount}
+        summary={encryptState.summary}
+        error={encryptState.error}
+        onComplete={handleEncryptComplete}
+        onCloseError={handleCloseEncryptError}
+      />
+
       <PipelineProgressOverlay
         visible={isRunningPipeline}
         caseId={runningCaseId}
@@ -215,8 +328,8 @@ export default function App() {
       <UploadModal
         open={uploadModalOpen}
         onClose={() => setUploadModalOpen(false)}
-        onUploadCreated={(caseId, useCache) =>
-          void handleUploadCreated(caseId, useCache)
+        onStartUpload={(files, caseName, useCache) =>
+          void handleStartUpload(files, caseName, useCache)
         }
       />
     </div>

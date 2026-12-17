@@ -1,11 +1,14 @@
 import { FileText, Plus, Trash2, UploadCloud, X } from "lucide-react";
 import { useRef, useState, type DragEvent, type FormEvent } from "react";
-import { ApiError, uploadCaseDocuments } from "../api";
 
 interface UploadModalProps {
   open: boolean;
   onClose: () => void;
-  onUploadCreated: (caseId: string, useCache: boolean) => void;
+  onStartUpload: (
+    files: File[],
+    caseName: string | undefined,
+    useCache: boolean
+  ) => void;
 }
 
 const SUPPORTED_DOC_RE = /\.(pdf|png|jpe?g|webp|tiff?)$/i;
@@ -73,7 +76,7 @@ async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<File[]> 
 export function UploadModal({
   open,
   onClose,
-  onUploadCreated,
+  onStartUpload,
 }: UploadModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [files, setFiles] = useState<File[]>([]);
@@ -82,7 +85,6 @@ export function UploadModal({
   const [villageTaluk, setVillageTaluk] = useState("");
   const [useCachedMatch, setUseCachedMatch] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
-  const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!open) return null;
@@ -133,49 +135,30 @@ export function UploadModal({
   const handleDrop = async (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-    if (uploading) return;
     const dropped = await collectDroppedFiles(e.dataTransfer);
     ingestFiles(dropped);
   };
 
-  const handleSubmit = async (e: FormEvent) => {
+  const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (files.length === 0) {
       setErrorMsg("Please select at least one PDF or image file.");
       return;
     }
-    setUploading(true);
-    setErrorMsg(null);
 
+    const submittedFiles = [...files];
     const combinedTitle = [caseTitle.trim(), villageTaluk.trim()]
       .filter(Boolean)
       .join(" — ");
     const cacheFlag = useCachedMatch;
 
-    try {
-      const created = await uploadCaseDocuments(
-        files,
-        combinedTitle || undefined
-      );
-      setFiles([]);
-      setSkippedCount(0);
-      setCaseTitle("");
-      setVillageTaluk("");
-      onClose();
-      onUploadCreated(created.case_id, cacheFlag);
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setErrorMsg(
-          err.status === 503
-            ? `Pipeline unavailable (${err.status}): ${err.detail}`
-            : err.detail
-        );
-      } else {
-        setErrorMsg(err instanceof Error ? err.message : "Upload failed.");
-      }
-    } finally {
-      setUploading(false);
-    }
+    setFiles([]);
+    setSkippedCount(0);
+    setCaseTitle("");
+    setVillageTaluk("");
+    setErrorMsg(null);
+    onClose();
+    onStartUpload(submittedFiles, combinedTitle || undefined, cacheFlag);
   };
 
   return (
@@ -197,10 +180,9 @@ export function UploadModal({
           </div>
           <button
             type="button"
-            disabled={uploading}
             onClick={onClose}
             aria-label="Close upload modal"
-            className="rounded-full border border-[#E7E5E4] bg-white p-1.5 text-[#78716C] hover:text-[#292524] disabled:opacity-50"
+            className="rounded-full border border-[#E7E5E4] bg-white p-1.5 text-[#78716C] hover:text-[#292524]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -216,7 +198,6 @@ export function UploadModal({
                 type="text"
                 value={caseTitle}
                 onChange={(e) => setCaseTitle(e.target.value)}
-                disabled={uploading}
                 placeholder="e.g., Family Ancestral Plot"
                 className="w-full rounded-2xl border border-[#E7E5E4] bg-white px-3.5 py-2 text-sm text-[#292524] outline-none focus:border-[#292524]"
               />
@@ -229,7 +210,6 @@ export function UploadModal({
                 type="text"
                 value={villageTaluk}
                 onChange={(e) => setVillageTaluk(e.target.value)}
-                disabled={uploading}
                 placeholder="e.g., Madambakkam, Tambaram"
                 className="w-full rounded-2xl border border-[#E7E5E4] bg-white px-3.5 py-2 text-sm text-[#292524] outline-none focus:border-[#292524]"
               />
@@ -241,7 +221,6 @@ export function UploadModal({
             type="file"
             multiple
             accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff"
-            disabled={uploading}
             onChange={(e) => {
               if (e.target.files) ingestFiles(Array.from(e.target.files));
               e.target.value = "";
@@ -273,7 +252,6 @@ export function UploadModal({
               <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
-                  disabled={uploading}
                   onClick={() => fileInputRef.current?.click()}
                   className="rounded-full border border-[#E7E5E4] bg-white px-4 py-1.5 text-xs font-medium text-[#292524] shadow-sm hover:bg-[#F6F4EE]"
                 >
@@ -297,21 +275,19 @@ export function UploadModal({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={uploading}
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1 rounded-full border border-[#E7E5E4] bg-white px-3 py-1 text-xs font-medium text-[#292524] hover:bg-[#F6F4EE] disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-full border border-[#E7E5E4] bg-white px-3 py-1 text-xs font-medium text-[#292524] hover:bg-[#F6F4EE]"
                   >
                     <Plus className="h-3 w-3" />
                     <span>Add files</span>
                   </button>
                   <button
                     type="button"
-                    disabled={uploading}
                     onClick={() => {
                       setFiles([]);
                       setSkippedCount(0);
                     }}
-                    className="inline-flex items-center gap-1 rounded-full border border-[#E7E5E4] bg-white px-3 py-1 text-xs font-medium text-[#991B1B] hover:bg-[#FEE2E2]/50 disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-full border border-[#E7E5E4] bg-white px-3 py-1 text-xs font-medium text-[#991B1B] hover:bg-[#FEE2E2]/50"
                   >
                     <Trash2 className="h-3 w-3" />
                     <span>Clear all</span>
@@ -331,7 +307,6 @@ export function UploadModal({
                     </span>
                     <button
                       type="button"
-                      disabled={uploading}
                       onClick={() =>
                         setFiles((prev) => prev.filter((_, i) => i !== idx))
                       }
@@ -349,7 +324,6 @@ export function UploadModal({
             <input
               type="checkbox"
               checked={useCachedMatch}
-              disabled={uploading}
               onChange={(e) => setUseCachedMatch(e.target.checked)}
               className="h-4 w-4 accent-[#292524]"
             />
@@ -368,18 +342,17 @@ export function UploadModal({
           <div className="flex items-center justify-end gap-2.5 pt-2">
             <button
               type="button"
-              disabled={uploading}
               onClick={onClose}
-              className="rounded-full border border-[#E7E5E4] bg-white px-5 py-2 text-sm font-medium text-[#292524] hover:bg-[#F6F4EE] disabled:opacity-50"
+              className="rounded-full border border-[#E7E5E4] bg-white px-5 py-2 text-sm font-medium text-[#292524] hover:bg-[#F6F4EE]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={uploading || files.length === 0}
+              disabled={files.length === 0}
               className="rounded-full bg-[#FFB7B2] px-6 py-2 text-sm font-semibold text-[#292524] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {uploading ? "Uploading..." : `Upload & Run (${files.length})`}
+              {`Upload & Run (${files.length})`}
             </button>
           </div>
         </form>
