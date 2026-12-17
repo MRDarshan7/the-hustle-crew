@@ -471,11 +471,15 @@ def get_cached_extraction_by_sha256(
     db_path: Path,
     sha256: str,
     extractor_version: str = "v2_ps1_bilingual",
+    model_name: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     with get_connection(db_path) as conn:
         row = conn.execute(
-            "SELECT * FROM extraction_cache WHERE sha256 = ? AND extractor_version = ?",
-            (sha256, extractor_version),
+            """
+            SELECT * FROM extraction_cache
+            WHERE sha256 = ? AND extractor_version = ? AND (model_name = ? OR ? IS NULL)
+            """,
+            (sha256, extractor_version, model_name, model_name),
         ).fetchone()
     if row is None:
         return None
@@ -1063,7 +1067,7 @@ def replace_co_heirs_preserving_discussions(
 def get_pipeline_cache(
     db_path: Path,
     doc_set_sha256: str,
-    pipeline_version: str = "v2_ps1_full",
+    pipeline_version: str = "v3_ps1_consistent",
 ) -> Optional[Dict[str, Any]]:
     with get_connection(db_path) as conn:
         row = conn.execute(
