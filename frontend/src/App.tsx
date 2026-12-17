@@ -9,6 +9,7 @@ import {
   runCasePipeline,
 } from "./api";
 import { CasesView } from "./components/CasesView";
+import { CureReadinessView } from "./components/CureReadinessView";
 import { DocumentLockerView } from "./components/DocumentLockerView";
 import { FloatingNav } from "./components/FloatingNav";
 import { LineageMatrixView } from "./components/LineageMatrixView";
@@ -205,13 +206,13 @@ export default function App() {
       )}
 
       {activeTab === "readiness" && activeCase && (
-        <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-          <div className="rounded-3xl border border-[#E7E5E4] bg-white p-8 shadow-soft">
-            <p className="text-sm text-[#78716C]">
-              Loaded case {activeCase.case_id} ({activeCase.documents.length} documents) — Cure & Readiness view coming next.
-            </p>
-          </div>
-        </main>
+        <CureReadinessView
+          activeCase={activeCase}
+          onCaseUpdated={(updated) => {
+            setActiveCase(updated);
+            void refreshLists();
+          }}
+        />
       )}
 
       <PipelineProgressOverlay visible={isRunningPipeline} />
