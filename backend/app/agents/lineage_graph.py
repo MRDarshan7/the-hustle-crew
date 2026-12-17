@@ -119,6 +119,53 @@ def sort_extractions_canonically(
     return sorted(extractions, key=_canonical_doc_sort_key)
 
 
+def _recover_heirs_from_extractions(
+    extractions: List[GeminiLandDocumentExtraction],
+) -> List[ExtractedHeirCandidate]:
+    """Fallback recovery when failover returns empty heirs despite explicit heir parties."""
+    recovered: List[ExtractedHeirCandidate] = []
+    seen_names: set[str] = set()
+    for ext in extractions:
+        for party in ext.extracted_fields.parties:
+            role_low = (party.role or "").lower()
+            note_low = (party.status_note or "").lower()
+            combined = f"{role_low} {note_low}"
+            if any(skip in combined for skip in ("deceased father", "deceased owner", "deceased land", "vendor", "seller", "mortgagee", "witness", "advocate", "applicant")):
+                if "heir" not in role_low:
+                    continue
+            if not any(tok in combined for tok in ("heir", "son", "daughter", "வாரிசு", "granddaughter", "grandson", "sole owner")):
+                continue
+            key = re.sub(r"[^a-z0-9]+", "", party.name.lower())
+            if not key or key in seen_names:
+                continue
+            seen_names.add(key)
+            if "sole owner" in combined:
+                status = HeirStatus.SOLE_OWNER
+                consent = True
+            elif any(o in combined for o in ("singapore", "dubai", "uae", "overseas", "abroad", "usa", "uk")):
+                status = HeirStatus.LIVING_ABSENT_OVERSEAS
+                consent = False
+            elif any(d in combined for d in ("bengaluru", "bangalore", "madurai", "coimbatore", "absent", "other city")):
+                status = HeirStatus.LIVING_ABSENT_DOMESTIC
+                consent = False
+            elif any(x in combined for x in ("deceased", "died", "expired")):
+                status = HeirStatus.DECEASED
+                consent = False
+            else:
+                status = HeirStatus.LIVING_RESIDENT
+                consent = "not consented" not in combined and "omitted" not in combined
+            recovered.append(
+                ExtractedHeirCandidate(
+                    name=party.name,
+                    relationship=party.role or "Legal Heir",
+                    status=status,
+                    consent_obtained=consent,
+                    notes=party.status_note,
+                )
+            )
+    return recovered
+
+
 class TitleLineageBuilder:
     """Agent 2 implementation using Gemini Pro (with Groq text failover)."""
 
@@ -159,12 +206,38 @@ class TitleLineageBuilder:
         )
 
         death_year = synthesized.owner_death_year or _infer_death_year_fallback(ordered_extractions)
+        patta_mutated = synthesized.patta_mutated
+        if patta_mutated is None and death_year is not None:
+            combined_notes = " ".join(
+                note
+                for ext in ordered_extractions
+                for note in (
+                    list(ext.extracted_fields.handwritten_margin_notes)
+                    + list(ext.anomalies_observed)
+                )
+            ).lower()
+            if any(
+                kw in combined_notes
+                for kw in (
+                    "not been transferred",
+                    "no legal heir mutation",
+                    "unmutated",
+                    "not mutated",
+                    "வாரிசு மாற்றம் செய்யப்படவில்லை",
+                )
+            ):
+                patta_mutated = False
+
         years_unmutated: Optional[int] = None
-        if death_year is not None and synthesized.patta_mutated is False:
+        if death_year is not None and patta_mutated is False:
             years_unmutated = max(0, CURRENT_ASSESSMENT_YEAR - death_year)
 
+        raw_heirs = list(synthesized.heirs)
+        if not raw_heirs:
+            raw_heirs = _recover_heirs_from_extractions(ordered_extractions)
+
         heir_records: List[LegalHeirRecord] = []
-        for idx, h in enumerate(synthesized.heirs, start=1):
+        for idx, h in enumerate(raw_heirs, start=1):
             discussion = (
                 CoHeirDiscussionStatus.CONSENTED
                 if h.consent_obtained
@@ -199,7 +272,7 @@ class TitleLineageBuilder:
             nodes=synthesized.nodes,
             edges=synthesized.edges,
             legal_heirs=heir_records,
-            patta_mutated=synthesized.patta_mutated,
+            patta_mutated=patta_mutated,
             years_unmutated=years_unmutated,
             consent_coverage_ratio=consent_ratio,
             missing_links=synthesized.missing_links,

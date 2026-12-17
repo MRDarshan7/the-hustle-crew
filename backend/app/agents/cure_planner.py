@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -54,10 +55,37 @@ Tasks:
 1. Build prioritized `cure_actions` mapped to `discrepancy_id` and `resolution_track`, with realistic `score_impact` (positive integer) and `required_artifact`.
 2. Write warm, neutral, accurate `co_heir_brief_en` (English) and `co_heir_brief_ta` (Tamil) explaining the current record status, what is missing, and how resident/absent/overseas/branch heirs can participate fairly.
 3. Draft ALL four structured Markdown documents in `artifacts`:
-   - `tahsildar_mutation_petition`: Application to the jurisdictional Tahsildar / Taluk Head Surveyor for Patta mutation, A-Register correlation, and FMB boundary verification (citing neutral document aliases).
+   - `tahsildar_mutation_petition`: Application to the jurisdictional Tahsildar / Taluk Head Surveyor for Patta mutation, A-Register correlation, FMB boundary verification, and any kist arrears clearance (citing neutral document aliases).
    - `co_heir_release_or_partition_brief`: Family consensus & co-heir participation memo (with EN + TA summary blocks) outlining registered Partition / Release Deed or consular POA steps.
    - `affidavit_name_and_survey`: One-and-the-Same Identity & Survey Correlation Affidavit draft reconciling Tamil/English transliteration variants and pre-resurvey/resurvey references.
-   - `advocate_court_dossier`: Structured Legal & Authority Escalation Dossier summarizing chain gaps, uncancelled encumbrances/GPAs, unregistered memos, informal credit demands, and pending suits/inquiries for an Advocate or Civil Court."""
+   - `advocate_court_dossier`: Structured Legal & Authority Escalation Dossier summarizing chain gaps, uncancelled encumbrances/GPAs, unregistered memos, informal credit demands, and pending suits/inquiries for an Advocate or Civil Court.
+4. Format Markdown cleanly: never leave unclosed `**` bold markers (keep salutations like `Respected Sir/Madam,` as plain text, not `**Respected Sir/Madam,`)."""
+
+
+def sanitize_artifact_markdown(text: str) -> str:
+    """Remove stray unmatched '**' markers so drafted petitions render cleanly in Markdown."""
+    if not text:
+        return text
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    paragraphs = normalized.split("\n\n")
+    fixed_paragraphs: List[str] = []
+    for para in paragraphs:
+        if para.count("**") % 2 == 1:
+            lines = para.split("\n")
+            fixed_lines: List[str] = []
+            for ln in lines:
+                if ln.count("**") % 2 == 1:
+                    stripped = ln.lstrip()
+                    if stripped.startswith("**") and ln.count("**") == 1:
+                        ln = ln.replace("**", "", 1)
+                    else:
+                        idx = ln.rfind("**")
+                        if idx != -1:
+                            ln = ln[:idx] + ln[idx + 2 :]
+                fixed_lines.append(ln)
+            para = "\n".join(fixed_lines)
+        fixed_paragraphs.append(para)
+    return "\n\n".join(fixed_paragraphs)
 
 
 def _load_reference_snippets(settings: Settings, max_chars: int = 1600) -> str:
@@ -173,7 +201,7 @@ class CurePlannerAndDrafter:
                     artifact_type=art_type,
                     title=drafted.title,
                     language=drafted.language,
-                    content_markdown=drafted.content_markdown,
+                    content_markdown=sanitize_artifact_markdown(drafted.content_markdown),
                     created_at=now,
                 )
             )
