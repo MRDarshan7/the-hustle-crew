@@ -79,6 +79,16 @@ class Settings(BaseSettings):
     OPENROUTER_BASE_URL: str = DEFAULT_OPENROUTER_BASE_URL
     OPENROUTER_MODEL: str = DEFAULT_OPENROUTER_MODEL
 
+    # AES-256-GCM Envelope Encryption
+    ENCRYPTION_ENABLED: bool = True
+    ENCRYPTION_KEY_VERSION: str = "v1"
+    LANDTITLE_MASTER_KEY: Optional[str] = None
+
+    # Optional ML-DSA-65 Detached Dossier Signing
+    PQC_SIGNING_ENABLED: bool = True
+    PQC_MLDSA_SEED_B64: Optional[str] = None
+    PQC_MLDSA_PUBKEY_B64: Optional[str] = None
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def _parse_cors_origins(cls, value: Any) -> List[str]:
@@ -124,12 +134,18 @@ class Settings(BaseSettings):
         s = str(value).strip() if value is not None else ""
         return s or DEFAULT_OPENROUTER_MODEL
 
-    @field_validator("OPENROUTER_ENABLED", mode="before")
+    @field_validator("OPENROUTER_ENABLED", "ENCRYPTION_ENABLED", "PQC_SIGNING_ENABLED", mode="before")
     @classmethod
     def _default_openrouter_enabled(cls, value: Any) -> Any:
         if value is None or (isinstance(value, str) and not value.strip()):
             return True
         return value
+
+    @field_validator("ENCRYPTION_KEY_VERSION", mode="before")
+    @classmethod
+    def _default_encryption_key_version(cls, value: Any) -> str:
+        s = str(value).strip() if value is not None else ""
+        return s or "v1"
 
     def _resolve_path(self, raw_path: str) -> Path:
         path = Path(raw_path)
@@ -195,6 +211,25 @@ class Settings(BaseSettings):
     @property
     def openrouter_configured(self) -> bool:
         return bool(self.OPENROUTER_ENABLED and len(self.openrouter_keys_list) > 0)
+
+    @property
+    def pqc_signing_ready(self) -> bool:
+        if not self.PQC_SIGNING_ENABLED:
+            return False
+        try:
+            from .pqc_signer import is_mldsa65_supported, validate_seed_b64
+
+            if not is_mldsa65_supported():
+                return False
+            validate_seed_b64(self.PQC_MLDSA_SEED_B64)
+            return True
+        except Exception:
+            return False
+
+    def resolve_master_key_bytes(self) -> bytes:
+        from .crypto import load_kek
+
+        return load_kek(self.LANDTITLE_MASTER_KEY)
 
 
 @lru_cache(maxsize=1)

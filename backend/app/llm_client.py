@@ -127,25 +127,34 @@ def _extract_json_object(raw_text: str) -> str:
 
 
 def _render_file_to_raw_images(
-    file_path: Path,
+    file_path: Optional[Path] = None,
     *,
+    file_bytes: Optional[bytes] = None,
+    filename_hint: Optional[str] = None,
     dpi: int = 190,
     max_pdf_pages: int = 8,
 ) -> List[Tuple[bytes, str]]:
-    suffix = file_path.suffix.lower()
+    name_for_ext = filename_hint or (file_path.name if file_path is not None else "document.pdf")
+    suffix = Path(name_for_ext).suffix.lower()
     if suffix in {".pdf", ".tif", ".tiff"}:
         images: List[Tuple[bytes, str]] = []
-        with pymupdf.open(str(file_path)) as doc:
+        fitz_type = "pdf" if suffix == ".pdf" else "tiff"
+        doc_cm = (
+            pymupdf.open(stream=file_bytes, filetype=fitz_type)
+            if file_bytes is not None
+            else pymupdf.open(str(file_path))
+        )
+        with doc_cm as doc:
             page_count = min(len(doc), max_pdf_pages)
             for page_idx in range(page_count):
                 page = doc[page_idx]
                 pix = page.get_pixmap(dpi=dpi, alpha=False)
                 images.append((pix.tobytes("png"), "image/png"))
         if not images:
-            raise LLMRouterError(f"Document '{file_path.name}' contains 0 renderable pages.")
+            raise LLMRouterError(f"Document '{name_for_ext}' contains 0 renderable pages.")
         return images
 
-    mime_type, _ = mimetypes.guess_type(str(file_path))
+    mime_type, _ = mimetypes.guess_type(name_for_ext)
     if not mime_type:
         mime_type = {
             ".png": "image/png",
@@ -153,19 +162,29 @@ def _render_file_to_raw_images(
             ".jpeg": "image/jpeg",
             ".webp": "image/webp",
         }.get(suffix, "image/png")
+    if file_bytes is not None:
+        return [(file_bytes, mime_type)]
+    if file_path is None:
+        raise LLMRouterError(f"No path or in-memory bytes supplied for '{name_for_ext}'.")
     return [(file_path.read_bytes(), mime_type)]
 
 
 def _render_file_to_image_parts(
-    file_path: Path,
+    file_path: Optional[Path] = None,
     *,
+    file_bytes: Optional[bytes] = None,
+    filename_hint: Optional[str] = None,
     dpi: int = 190,
     max_pdf_pages: int = 8,
 ) -> List[types.Part]:
     return [
         types.Part.from_bytes(data=raw_bytes, mime_type=mime_type)
         for raw_bytes, mime_type in _render_file_to_raw_images(
-            file_path, dpi=dpi, max_pdf_pages=max_pdf_pages
+            file_path,
+            file_bytes=file_bytes,
+            filename_hint=filename_hint,
+            dpi=dpi,
+            max_pdf_pages=max_pdf_pages,
         )
     ]
 
@@ -533,7 +552,9 @@ class LLMRouter:
     def generate_multimodal_structured_sync(
         self,
         *,
-        file_path: Path,
+        file_path: Optional[Path] = None,
+        file_bytes: Optional[bytes] = None,
+        filename_hint: Optional[str] = None,
         prompt: str,
         model_cls: Type[T],
         system_instruction: Optional[str] = None,
@@ -553,7 +574,11 @@ class LLMRouter:
         target_openrouter = openrouter_model or self.openrouter_model
         target_gemini = model_name or self.gemini_flash_model
         raw_images = _render_file_to_raw_images(
-            file_path, dpi=dpi, max_pdf_pages=max_pdf_pages
+            file_path,
+            file_bytes=file_bytes,
+            filename_hint=filename_hint,
+            dpi=dpi,
+            max_pdf_pages=max_pdf_pages,
         )
 
         errors: List[str] = []
@@ -756,7 +781,9 @@ class LLMRouter:
     async def generate_multimodal_structured(
         self,
         *,
-        file_path: Path,
+        file_path: Optional[Path] = None,
+        file_bytes: Optional[bytes] = None,
+        filename_hint: Optional[str] = None,
         prompt: str,
         model_cls: Type[T],
         system_instruction: Optional[str] = None,
@@ -770,6 +797,8 @@ class LLMRouter:
         return await asyncio.to_thread(
             self.generate_multimodal_structured_sync,
             file_path=file_path,
+            file_bytes=file_bytes,
+            filename_hint=filename_hint,
             prompt=prompt,
             model_cls=model_cls,
             system_instruction=system_instruction,

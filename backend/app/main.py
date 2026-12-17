@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from . import db
 from .config import get_settings
 from .routers import cases as cases_router
+from .routers import security as security_router
 
 
 @asynccontextmanager
@@ -51,6 +52,7 @@ def create_app() -> FastAPI:
         )
 
     application.include_router(cases_router.router)
+    application.include_router(security_router.router)
 
     def _health_payload() -> Dict[str, Any]:
         resolved_bundles = settings.resolved_bundles_dir
@@ -76,6 +78,10 @@ def create_app() -> FastAPI:
             "gemini_flash_model": settings.GEMINI_FLASH_MODEL,
             "gemini_pro_model": settings.GEMINI_PRO_MODEL,
             "groq_model": settings.GROQ_MODEL,
+            "encryption_enabled": settings.ENCRYPTION_ENABLED,
+            "encryption_algorithm": "AES-256-GCM" if settings.ENCRYPTION_ENABLED else "NONE",
+            "encryption_key_version": settings.ENCRYPTION_KEY_VERSION,
+            "pqc_signing_ready": settings.pqc_signing_ready,
         }
 
     @application.get("/api/health", tags=["system"])
