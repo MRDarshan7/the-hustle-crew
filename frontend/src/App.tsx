@@ -9,6 +9,7 @@ import {
   runCasePipeline,
 } from "./api";
 import { CasesView } from "./components/CasesView";
+import { DocumentLockerView } from "./components/DocumentLockerView";
 import { FloatingNav } from "./components/FloatingNav";
 import { PipelineProgressOverlay } from "./components/PipelineProgressOverlay";
 import { UploadModal } from "./components/UploadModal";
@@ -188,7 +189,11 @@ export default function App() {
         </main>
       )}
 
-      {activeTab !== "cases" && activeCase && (
+      {activeTab === "locker" && activeCase && (
+        <DocumentLockerView activeCase={activeCase} />
+      )}
+
+      {activeTab !== "cases" && activeTab !== "locker" && activeCase && (
         <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
           <div className="rounded-3xl border border-[#E7E5E4] bg-white p-8 shadow-soft">
             <p className="text-sm text-[#78716C]">
