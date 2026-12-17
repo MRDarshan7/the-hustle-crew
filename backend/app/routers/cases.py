@@ -283,10 +283,12 @@ def _register_bundle_artifacts(
 @router.post("/cases/from-bundle/{bundle_id}", response_model=CaseDetail, status_code=status.HTTP_201_CREATED)
 def create_blind_case_from_bundle(
     bundle_id: str,
+    response: Response,
     case_name: Optional[str] = Query(default=None),
+    reuse_existing: bool = Query(default=False),
     settings: Settings = Depends(get_settings),
 ) -> CaseDetail:
-    """Create a blind case from a bundle using neutral aliases only."""
+    """Create a blind case from a bundle using neutral aliases, or reuse latest completed case."""
     bundle_dir = settings.resolved_bundles_dir / bundle_id
     if not bundle_dir.is_dir():
         raise HTTPException(
@@ -295,6 +297,12 @@ def create_blind_case_from_bundle(
         )
 
     db_path = settings.resolved_database_path
+    if reuse_existing:
+        existing_row = db.get_latest_completed_case_for_bundle(db_path, bundle_id)
+        if existing_row is not None:
+            response.status_code = status.HTTP_200_OK
+            return _hydrate_case_detail(settings, existing_row)
+
     case_row = db.create_case(
         db_path,
         case_name=case_name or neutral_bundle_label(bundle_id),
@@ -559,10 +567,15 @@ def run_case_pipeline(
         and db.get_pipeline_cache(db_path, doc_set_sha256, PIPELINE_VERSION) is not None
     )
 
-    if not has_pipeline_cache and not settings.gemini_configured and not settings.groq_configured:
+    if (
+        not has_pipeline_cache
+        and not settings.openrouter_configured
+        and not settings.gemini_configured
+        and not settings.groq_configured
+    ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="No LLM API keys configured (GEMINI_API_KEYS / GROQ_API_KEYS).",
+            detail="No LLM API keys configured (OPENROUTER_API_KEYS / GEMINI_API_KEYS / GROQ_API_KEYS).",
         )
 
     orchestrator = PipelineOrchestrator(settings=settings)

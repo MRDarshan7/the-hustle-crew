@@ -30,9 +30,9 @@ from .cure_planner import CurePlannerAndDrafter
 from .discrepancy_auditor import CrossRegisterDiscrepancyAuditor
 from .lineage_graph import TitleLineageBuilder
 from .readiness_scorer import DeterministicReadinessScorer
-from .silo_extractor import SiloDocumentExtractor, map_document_type_to_silo
+from .silo_extractor import EXTRACTOR_VERSION, SiloDocumentExtractor, map_document_type_to_silo
 
-PIPELINE_VERSION = "v2_ps1_full"
+PIPELINE_VERSION = "v3_ps1_consistent"
 
 STAGE_ORDER = (
     "AGENT_1_EXTRACT",
@@ -325,7 +325,19 @@ class PipelineOrchestrator:
             raise ValueError(f"Case '{case_id}' has no documents attached.")
 
         bundle_id = case_row.get("bundle_id")
-        run_mode = "UPLOAD" if not bundle_id else ("CACHED" if use_cache and not force_reextract else "LIVE")
+        doc_set_sha256 = db.compute_doc_set_sha256([d["sha256"] for d in doc_rows])
+        cached_pipeline = (
+            db.get_pipeline_cache(
+                db_path, doc_set_sha256, pipeline_version=PIPELINE_VERSION
+            )
+            if (use_cache and not force_reextract)
+            else None
+        )
+        run_mode = (
+            "CACHED"
+            if cached_pipeline is not None
+            else ("UPLOAD" if not bundle_id else "LIVE")
+        )
         progress = _initial_stage_progress()
         db.update_case_stage(
             db_path,
@@ -336,20 +348,15 @@ class PipelineOrchestrator:
             error_message=None,
         )
 
-        doc_set_sha256 = db.compute_doc_set_sha256([d["sha256"] for d in doc_rows])
-        if use_cache and not force_reextract:
-            cached_pipeline = db.get_pipeline_cache(
-                db_path, doc_set_sha256, pipeline_version=PIPELINE_VERSION
+        if cached_pipeline is not None:
+            return self._restore_from_pipeline_cache(
+                case_id=case_id,
+                case_row=case_row,
+                doc_rows=doc_rows,
+                cached=cached_pipeline,
+                progress=progress,
+                run_mode=run_mode,
             )
-            if cached_pipeline is not None:
-                return self._restore_from_pipeline_cache(
-                    case_id=case_id,
-                    case_row=case_row,
-                    doc_rows=doc_rows,
-                    cached=cached_pipeline,
-                    progress=progress,
-                    run_mode=run_mode,
-                )
 
         t_total_start = time.perf_counter()
         try:
@@ -366,7 +373,19 @@ class PipelineOrchestrator:
             )
 
             t_s1 = time.perf_counter()
-            max_workers = min(3, max(1, len(self.settings.gemini_keys_list)))
+            max_workers = (
+                3
+                if self.settings.openrouter_configured
+                else min(3, max(1, len(self.settings.gemini_keys_list)))
+            )
+            active_extract_model = (
+                self.settings.OPENROUTER_MODEL
+                if self.settings.openrouter_configured
+                else self.settings.GEMINI_FLASH_MODEL
+            )
+            # Decoupled extraction_cache: reuse Agent 1 per-file extraction whenever exact
+            # (sha256, extractor_version, model_name) match unless force_reextract=True.
+            use_extraction_cache = not force_reextract
 
             def _extract_one_doc(
                 item: Tuple[int, Dict[str, Any]],
@@ -383,8 +402,13 @@ class PipelineOrchestrator:
                         hint_type = None
 
                 cached_before = (
-                    db.get_cached_extraction_by_sha256(db_path, doc_row["sha256"])
-                    if (use_cache and not force_reextract)
+                    db.get_cached_extraction_by_sha256(
+                        db_path,
+                        doc_row["sha256"],
+                        extractor_version=EXTRACTOR_VERSION,
+                        model_name=active_extract_model,
+                    )
+                    if use_extraction_cache
                     else None
                 )
                 was_cache_hit = bool(
@@ -392,15 +416,13 @@ class PipelineOrchestrator:
                     and cached_before.get("extraction")
                     and cached_before.get("family_summary")
                 )
-                extraction, summary = asyncio.run(
-                    self.extractor.extract_and_summarize(
-                        file_path=doc_path,
-                        neutral_alias=neutral_alias,
-                        hint_document_type=hint_type,
-                        force_reextract=force_reextract,
-                        use_cache=use_cache,
-                        file_sha256=doc_row["sha256"],
-                    )
+                extraction, summary = self.extractor.extract_and_summarize_sync(
+                    file_path=doc_path,
+                    neutral_alias=neutral_alias,
+                    hint_document_type=hint_type,
+                    force_reextract=force_reextract,
+                    use_cache=use_extraction_cache,
+                    file_sha256=doc_row["sha256"],
                 )
                 return idx, doc_row, extraction, summary, was_cache_hit
 

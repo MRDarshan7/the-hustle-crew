@@ -530,6 +530,10 @@ def test_api_court_cure_guard_and_petition_download(
     monkeypatch.setenv("GEMINI_API_KEYS", "")
     monkeypatch.setenv("GEMINI_API_KEY", "")
     monkeypatch.setenv("GROQ_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setenv("NEW_API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_ENABLED", "false")
     get_settings.cache_clear()
 
     app = create_app()
@@ -628,6 +632,10 @@ def test_manual_add_co_heir_and_upload_file_stream_security(
     monkeypatch.setenv("GEMINI_API_KEYS", "")
     monkeypatch.setenv("GEMINI_API_KEY", "")
     monkeypatch.setenv("GROQ_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setenv("NEW_API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_ENABLED", "false")
     get_settings.cache_clear()
 
     tiny_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
@@ -716,6 +724,10 @@ def test_case_status_pipeline_cache_and_upload_execution(
     monkeypatch.setenv("GEMINI_API_KEYS", "")
     monkeypatch.setenv("GEMINI_API_KEY", "")
     monkeypatch.setenv("GROQ_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setenv("NEW_API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_ENABLED", "false")
     get_settings.cache_clear()
 
     tiny_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
@@ -838,5 +850,480 @@ def test_case_status_pipeline_cache_and_upload_execution(
         # 4. Bypassing cache (?use_cache=false) when keys are empty must return 503
         bypass_run = client.post(f"/api/cases/{cid2}/run?use_cache=false")
         assert bypass_run.status_code == 503
+
+    get_settings.cache_clear()
+
+
+def test_deterministic_deceased_pattadar_absent_heir_and_kist_separation() -> None:
+    extractions = [
+        GeminiLandDocumentExtraction(
+            source_file="document_02.pdf",
+            document_type=DocumentType.PATTA_CHITTA,
+            language_detected=["ta", "en"],
+            extracted_fields=ExtractedFields(
+                patta_number="814",
+                parties=[ExtractedParty(role="Registered Pattadar", name="K. Subramaniyan")],
+            ),
+            anomalies_observed=[],
+        ),
+        GeminiLandDocumentExtraction(
+            source_file="document_03.png",
+            document_type=DocumentType.VAO_ADANGAL,
+            language_detected=["ta"],
+            extracted_fields=ExtractedFields(
+                patta_number="814",
+                handwritten_margin_notes=[
+                    "பட்டாதாரர் K. Subramanian இறந்துவிட்டார் (12/03/2011).",
+                    "பட்டா 814-ல் வாரிசு மாற்றம் செய்யப்படவில்லை! (No Legal Heir mutation done!)",
+                    "4-வது வாரிசு D. Meenakshi (Singapore - ABSENT) சம்மதம் இல்லை.",
+                    "நிலுவை கஸ்து Rs. 420/- (பசலி 1432-1434).",
+                ],
+            ),
+            anomalies_observed=[],
+        ),
+        GeminiLandDocumentExtraction(
+            source_file="document_04.pdf",
+            document_type=DocumentType.ENCUMBRANCE_CERTIFICATE,
+            language_detected=["en"],
+            extracted_fields=ExtractedFields(
+                encumbrance_entries=[
+                    EncumbranceEntry(
+                        doc_no_year="3915/2008",
+                        nature="Simple Mortgage",
+                        executant="K. Subramanian",
+                        claimant="Tambaram PACCS",
+                        discharge_recorded=False,
+                    )
+                ]
+            ),
+        ),
+        GeminiLandDocumentExtraction(
+            source_file="document_06.png",
+            document_type=DocumentType.FAMILY_KOORCHIT,
+            language_detected=["ta", "en"],
+            extracted_fields=ExtractedFields(),
+        ),
+    ]
+    # Simulate failover case where patta_mutated returned None
+    lineage = TitleLineageGraph(case_id="CASE-SAFE", patta_mutated=None)
+    det = run_deterministic_audit_checks(extractions, lineage)
+    by_cat = {d.category: d for d in det.discrepancies}
+    assert DiscrepancyCategory.UNMUTATED_DECEASED_PATTADAR in by_cat
+    assert DiscrepancyCategory.ABSENT_CO_HEIR_UNPARTITIONED in by_cat
+    assert DiscrepancyCategory.UNRELEASED_MORTGAGE_ENCUMBRANCE in by_cat
+    assert len(det.kist_notes) == 1
+    assert "kist" not in by_cat[DiscrepancyCategory.UNRELEASED_MORTGAGE_ENCUMBRANCE].summary.lower()
+
+
+def test_sanitize_artifact_markdown_removes_stray_bold() -> None:
+    from backend.app.agents.cure_planner import sanitize_artifact_markdown
+
+    raw = (
+        "**Respected Sir/Madam,\n\n"
+        "Subject: **Request for Patta Mutation**\n\n"
+        "Please **verify records and submit **Doc 01**."
+    )
+    cleaned = sanitize_artifact_markdown(raw)
+    assert cleaned.startswith("Respected Sir/Madam,")
+    assert "**Request for Patta Mutation**" in cleaned
+    assert "**Doc 01**" in cleaned
+    for para in cleaned.split("\n\n"):
+        assert para.count("**") % 2 == 0
+
+
+def test_decoupled_extraction_cache_vs_pipeline_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from backend.app.agents.cure_planner import CurePlanningOutput, DraftedArtifactItem
+    from backend.app.agents.discrepancy_auditor import AuditSynthesisOutput
+    from backend.app.agents.lineage_graph import ExtractedHeirCandidate, LineageSynthesisOutput
+    from backend.app.agents.orchestrator import PipelineOrchestrator
+    from backend.app.agents.silo_extractor import DocumentExtractionBundle, EXTRACTOR_VERSION
+    from backend.app.schemas import FamilyDocumentSummary, RegisterComparisonRow, SiloType
+
+    db_file = tmp_path / "decoupled_cache.db"
+    uploads_dir = tmp_path / "uploads"
+    monkeypatch.setenv("DATABASE_PATH", str(db_file))
+    monkeypatch.setenv("UPLOADS_DIR", str(uploads_dir))
+    monkeypatch.setenv("OPENROUTER_ENABLED", "false")
+    monkeypatch.setenv("GEMINI_FLASH_MODEL", "gemini-3.5-flash-lite")
+    get_settings.cache_clear()
+
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x02\x00\x00\x00\x02\x08\x02\x00\x00\x00\xfd\xd4\x9as"
+    app = create_app()
+    with TestClient(app) as client:
+        up1 = client.post(
+            "/api/cases/upload",
+            data={"case_name": "Upload Run 1"},
+            files=[("files", ("doc_a.png", png_bytes, "image/png"))],
+        )
+        cid1 = up1.json()["case_id"]
+        up2 = client.post(
+            "/api/cases/upload",
+            data={"case_name": "Upload Run 2"},
+            files=[("files", ("doc_b.png", png_bytes, "image/png"))],
+        )
+        cid2 = up2.json()["case_id"]
+
+        mm_calls = [0]
+        text_calls = [0]
+
+        class _CountingRouter:
+            last_key_slot = "gemini:key#1"
+            stage_trace = {"agent1": {"provider": "gemini", "key_slot": "gemini:key#1"}}
+
+            def generate_multimodal_structured_sync(self, **kwargs):
+                del kwargs
+                mm_calls[0] += 1
+                return DocumentExtractionBundle(
+                    extraction=GeminiLandDocumentExtraction(
+                        source_file="document_01.png",
+                        document_type=DocumentType.PATTA_CHITTA,
+                        language_detected=["ta", "en"],
+                        extracted_fields=ExtractedFields(
+                            patta_number="500",
+                            survey_numbers=["44/1"],
+                            extent=ExtractedExtent(acres=1.0),
+                            parties=[ExtractedParty(role="Pattadar", name="S. Rani")],
+                        ),
+                    ),
+                    family_summary=FamilyDocumentSummary(
+                        document_purpose_en="Patta extract",
+                        document_purpose_ta="பட்டா நகல்",
+                        plain_summary_en="Sole owner S. Rani.",
+                        plain_summary_ta="எஸ். ராணி பெயரில் உள்ளது.",
+                    ),
+                )
+
+            async def generate_text_structured(self, *, model_cls, **kwargs):
+                del kwargs
+                text_calls[0] += 1
+                if model_cls is LineageSynthesisOutput:
+                    return LineageSynthesisOutput(
+                        heirs=[
+                            ExtractedHeirCandidate(
+                                name="S. Rani",
+                                relationship="Self",
+                                status=HeirStatus.SOLE_OWNER,
+                                consent_obtained=True,
+                            )
+                        ],
+                        patta_mutated=True,
+                    )
+                if model_cls is AuditSynthesisOutput:
+                    return AuditSynthesisOutput(
+                        register_rows=[
+                            RegisterComparisonRow(
+                                source_alias="document_01.png",
+                                display_label="Document 01",
+                                silo=SiloType.TALUK_OFFICE,
+                                document_type="PATTA_CHITTA",
+                                owner_name="S. Rani",
+                                survey_number="44/1",
+                                extent_acres=1.0,
+                                is_consistent=True,
+                            )
+                        ],
+                        discrepancies=[],
+                    )
+                if model_cls is CurePlanningOutput:
+                    return CurePlanningOutput(
+                        cure_actions=[],
+                        co_heir_brief_en="Clean.",
+                        co_heir_brief_ta="சுத்தமான பட்டா.",
+                        artifacts=[
+                            DraftedArtifactItem(
+                                artifact_type="tahsildar_mutation_petition",
+                                title="Petition",
+                                content_markdown="# Clean",
+                            )
+                        ],
+                    )
+                raise AssertionError(model_cls)
+
+        orch = PipelineOrchestrator(settings=get_settings(), router=_CountingRouter())  # type: ignore[arg-type]
+        # Run 1 (cold): 1 multimodal + 3 text calls
+        asyncio.run(orch.run_case(cid1, use_cache=False, force_reextract=False))
+        assert mm_calls[0] == 1
+        assert text_calls[0] == 3
+
+        # Run 2 (use_cache=False, force_reextract=False): reuses Agent 1 extraction_cache (same model/version/sha) while running Agents 2-4 live!
+        asyncio.run(orch.run_case(cid2, use_cache=False, force_reextract=False))
+        assert mm_calls[0] == 1
+        assert text_calls[0] == 6
+
+        # If model changes, extraction_cache for old model does NOT match -> re-runs Agent 1!
+        monkeypatch.setenv("GEMINI_FLASH_MODEL", "gemini-3-flash-preview")
+        get_settings.cache_clear()
+        orch_other_model = PipelineOrchestrator(settings=get_settings(), router=_CountingRouter())  # type: ignore[arg-type]
+        asyncio.run(orch_other_model.run_case(cid2, use_cache=False, force_reextract=False))
+        assert mm_calls[0] == 2
+
+        # force_reextract=True bypasses extraction_cache even on matching model
+        monkeypatch.setenv("GEMINI_FLASH_MODEL", "gemini-3.5-flash-lite")
+        get_settings.cache_clear()
+        row = db.get_cached_extraction_by_sha256(
+            db_file,
+            db.list_case_documents(db_file, cid2)[0]["sha256"],
+            extractor_version=EXTRACTOR_VERSION,
+            model_name="gemini-3-flash-preview",
+        )
+        assert row is not None
+        orch2 = PipelineOrchestrator(settings=get_settings(), router=_CountingRouter())  # type: ignore[arg-type]
+        asyncio.run(orch2.run_case(cid2, use_cache=False, force_reextract=True))
+        assert mm_calls[0] == 3
+
+    get_settings.cache_clear()
+
+
+def test_openrouter_config_new_api_key_fallback_and_toggle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.app.config import Settings
+
+    monkeypatch.setenv("OPENROUTER_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setenv("NEW_API_KEY", "   or-test-key-from-env   ")
+    monkeypatch.setenv("OPENROUTER_ENABLED", "true")
+    cfg = Settings(_env_file=None)
+    assert cfg.openrouter_keys_list == ["or-test-key-from-env"]
+    assert cfg.openrouter_configured is True
+    assert cfg.OPENROUTER_MODEL == "google/gemini-3-flash-preview"
+
+    monkeypatch.setenv("OPENROUTER_ENABLED", "false")
+    cfg_off = Settings(_env_file=None)
+    assert cfg_off.openrouter_keys_list == ["or-test-key-from-env"]
+    assert cfg_off.openrouter_configured is False
+
+
+def test_openrouter_multimodal_base64_payload_and_headers(tmp_path: Path) -> None:
+    tiny_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+    img_path = tmp_path / "scan.png"
+    img_path.write_bytes(tiny_png)
+
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["headers"] = {k.lower(): v for k, v in request.headers.items()}
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"answer": "vision_ok"}'}}]},
+        )
+
+    mock_http = httpx.Client(transport=httpx.MockTransport(handler))
+    router = LLMRouter(
+        openrouter_keys=["or-key-1"],
+        openrouter_enabled=True,
+        openrouter_base_url="https://openrouter.ai/api/v1",
+        openrouter_model="google/gemini-3-flash-preview",
+        gemini_keys=[],
+        groq_keys=["q1"],
+        http_client=mock_http,
+    )
+    out = router.generate_multimodal_structured_sync(
+        file_path=img_path,
+        prompt="Read scan",
+        model_cls=_DummyOutput,
+        stage="agent1:scan",
+    )
+    assert out.answer == "vision_ok"
+    assert router.last_provider_used == "openrouter"
+    assert router.last_key_slot == "openrouter:key#1"
+    assert captured["url"] == "https://openrouter.ai/api/v1/chat/completions"
+    assert captured["headers"]["authorization"] == "Bearer or-key-1"
+    assert captured["headers"]["http-referer"] == "https://landtitle.ai"
+    assert captured["headers"]["x-title"] == "Landtitle AI"
+    assert captured["body"]["model"] == "google/gemini-3-flash-preview"
+    assert captured["body"]["response_format"] == {"type": "json_object"}
+    assert captured["body"]["max_tokens"] == 8192
+    assert "thinking_config" not in captured["body"]
+    assert "temperature" not in captured["body"]
+    assert "top_p" not in captured["body"]
+    user_content = captured["body"]["messages"][1]["content"]
+    assert isinstance(user_content, list)
+    assert user_content[0]["type"] == "text"
+    assert user_content[1]["type"] == "image_url"
+    assert user_content[1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+def test_openrouter_to_gemini_to_groq_failover_and_repair(tmp_path: Path) -> None:
+    tiny_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+    img_path = tmp_path / "scan2.png"
+    img_path.write_bytes(tiny_png)
+
+    or_attempts = [0]
+    groq_attempts = [0]
+    gemini_calls: List[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "openrouter.ai" in url:
+            or_attempts[0] += 1
+            if or_attempts[0] == 1:
+                # 402 triggers 60s cooldown + immediate fallback on text call
+                return httpx.Response(402, json={"error": {"message": "credits exhausted"}})
+            if or_attempts[0] == 2:
+                # Code fence stripping + JSON repair retry on schema mismatch
+                return httpx.Response(
+                    200,
+                    json={"choices": [{"message": {"content": "```json\n{\"bad\": 1}\n```"}}]},
+                )
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "```json\n{\"answer\": \"repaired_or\"}\n```"}}]},
+            )
+        # Groq call
+        groq_attempts[0] += 1
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"answer": "from_groq_fallback"}'}}]},
+        )
+
+    now = [100.0]
+    mock_http = httpx.Client(transport=httpx.MockTransport(handler))
+
+    # 1. Text failover: OpenRouter (402) -> Gemini (succeeds)
+    router1 = LLMRouter(
+        openrouter_keys=["or-1"],
+        openrouter_enabled=True,
+        gemini_keys=["g-1"],
+        groq_keys=["q-1"],
+        time_fn=lambda: now[0],
+        gemini_client_factory=lambda key: _FakeGeminiClient(
+            key, {"g-1": '{"answer": "from_gemini_fallback"}'}, gemini_calls
+        ),
+        http_client=mock_http,
+    )
+    t1 = router1.generate_text_structured_sync(prompt="hello", model_cls=_DummyOutput, stage="s1")
+    assert t1.answer == "from_gemini_fallback"
+    assert router1.last_provider_used == "gemini"
+    assert groq_attempts[0] == 0
+
+    # 2. Still on 60s cooldown (t=110): OpenRouter skipped, Gemini 429 -> Groq succeeds
+    now[0] = 110.0
+    router1._gemini_slots[0].cooldown_until = 0.0
+    router_t2 = LLMRouter(
+        openrouter_keys=["or-1"],
+        openrouter_enabled=True,
+        gemini_keys=["g-1"],
+        groq_keys=["q-1"],
+        time_fn=lambda: now[0],
+        gemini_client_factory=lambda key: _FakeGeminiClient(
+            key, {"g-1": RuntimeError("429 quota")}, gemini_calls
+        ),
+        http_client=mock_http,
+    )
+    router_t2._openrouter_slots[0].cooldown_until = 160.0
+    t2 = router_t2.generate_text_structured_sync(prompt="hello2", model_cls=_DummyOutput, stage="s2")
+    assert t2.answer == "from_groq_fallback"
+    assert router_t2.last_provider_used == "groq"
+
+    # 3. OpenRouter JSON fence + repair retry succeeds on fresh router after cooldown
+    now[0] = 200.0
+    router3 = LLMRouter(
+        openrouter_keys=["or-1"],
+        openrouter_enabled=True,
+        gemini_keys=[],
+        groq_keys=[],
+        time_fn=lambda: now[0],
+        http_client=mock_http,
+    )
+    t3 = router3.generate_text_structured_sync(prompt="repair", model_cls=_DummyOutput, stage="s3")
+    assert t3.answer == "repaired_or"
+    assert router3.last_provider_used == "openrouter"
+
+    # 4. Multimodal never falls back to Groq even when OpenRouter and Gemini fail
+    def fail_or(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"error": {"message": "rate limit"}})
+
+    router_mm = LLMRouter(
+        openrouter_keys=["or-1"],
+        openrouter_enabled=True,
+        gemini_keys=["g-1"],
+        groq_keys=["q-1"],
+        gemini_client_factory=lambda key: _FakeGeminiClient(
+            key, {"g-1": RuntimeError("429 quota")}, gemini_calls
+        ),
+        http_client=httpx.Client(transport=httpx.MockTransport(fail_or)),
+    )
+    with pytest.raises(LLMQuotaExhaustedError):
+        router_mm.generate_multimodal_structured_sync(
+            file_path=img_path, prompt="read", model_cls=_DummyOutput
+        )
+
+
+def test_from_bundle_reuse_existing_avoids_duplicate_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "reuse_bundle.db"
+    uploads_dir = tmp_path / "uploads"
+    monkeypatch.setenv("DATABASE_PATH", str(db_file))
+    monkeypatch.setenv("UPLOADS_DIR", str(uploads_dir))
+    get_settings.cache_clear()
+
+    app = create_app()
+    with TestClient(app) as client:
+        # 1. Create initial bundle case (not yet completed -> reuse_existing=true creates a fresh one once)
+        r1 = client.post("/api/cases/from-bundle/bundle_c_clean_control?reuse_existing=true")
+        assert r1.status_code == 201
+        cid1 = r1.json()["case_id"]
+        assert len(client.get("/api/cases").json()) == 1
+
+        # 2. Mark case as completed with persisted audit & readiness
+        db.save_audit_result(
+            db_file,
+            case_id=cid1,
+            pipeline_mode="CACHED_DOCSET",
+            discrepancy_count=0,
+            audit_payload={
+                "audit_id": "AUD-REUSE-1",
+                "case_id": cid1,
+                "pipeline_mode": "CACHED_DOCSET",
+                "discrepancy_count": 0,
+                "language_detected": ["ta", "en"],
+                "discrepancies": [],
+                "cure_actions": [],
+                "created_at": db.utc_now_iso(),
+            },
+        )
+        db.save_readiness_assessment(
+            db_file,
+            case_id=cid1,
+            title_readiness_score=96,
+            overall_status=ReadinessOverallStatus.READY.value,
+            collateral_status=CollateralStatus.COLLATERAL_ELIGIBLE.value,
+            assessment={
+                "case_id": cid1,
+                "title_readiness_score": 96,
+                "overall_status": "READY",
+                "collateral_status": "COLLATERAL_ELIGIBLE",
+                "fair_sale_readiness": {"score": 96, "status": "READY", "blocking_issues": [], "unlock_steps": []},
+                "inheritance_readiness": {"score": 96, "status": "READY", "blocking_issues": [], "unlock_steps": []},
+                "bank_pledge_readiness": {"score": 96, "status": "READY", "blocking_issues": [], "unlock_steps": []},
+                "dispute_delay_risk": {
+                    "risk_level": "LOW",
+                    "resolution_path_type": "ADMINISTRATIVE_OR_CONSENSUAL",
+                },
+                "resolution_path": ["ADMINISTRATIVE_OR_CONSENSUAL"],
+                "authority_dossier_required": False,
+                "legal_disclaimer": "Disclaimer",
+            },
+        )
+        db.update_case_stage(
+            db_file,
+            cid1,
+            current_stage="DONE",
+            stage_progress=[],
+            run_mode="LIVE",
+        )
+
+        # 3. Reopening with reuse_existing=true must return cid1 (HTTP 200) and NOT increase cases count!
+        r2 = client.post("/api/cases/from-bundle/bundle_c_clean_control?reuse_existing=true")
+        assert r2.status_code == 200
+        assert r2.json()["case_id"] == cid1
+        assert len(client.get("/api/cases").json()) == 1
 
     get_settings.cache_clear()

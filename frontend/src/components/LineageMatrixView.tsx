@@ -1,12 +1,16 @@
 import {
   Background,
+  BaseEdge,
   Controls,
+  EdgeLabelRenderer,
+  getBezierPath,
   Handle,
   MarkerType,
   MiniMap,
   Position,
   ReactFlow,
   type Edge,
+  type EdgeProps,
   type Node,
   type NodeProps,
 } from "@xyflow/react";
@@ -155,6 +159,68 @@ function LineageNodeCard({ data }: NodeProps<Node<LineageNodeData>>) {
 
 const nodeTypes = { lineageCard: LineageNodeCard };
 
+interface LineageEdgeData extends Record<string, unknown> {
+  rawEdge: TitleLineageEdge;
+  stroke: string;
+  dashed: boolean;
+  onInspect: (edge: TitleLineageEdge) => void;
+}
+
+function LineageEdgeCard({
+  id,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  sourcePosition,
+  targetPosition,
+  markerEnd,
+  style,
+  data,
+}: EdgeProps<Edge<LineageEdgeData>>) {
+  const [edgePath, labelX, labelY] = getBezierPath({
+    sourceX,
+    sourceY,
+    targetX,
+    targetY,
+    sourcePosition,
+    targetPosition,
+  });
+
+  const relationText = data?.rawEdge?.relation ?? "";
+
+  return (
+    <>
+      <BaseEdge id={id} path={edgePath} markerEnd={markerEnd} style={style} />
+      {relationText && (
+        <EdgeLabelRenderer>
+          <button
+            type="button"
+            title={relationText}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              if (data?.rawEdge && data?.onInspect) {
+                data.onInspect(data.rawEdge);
+              }
+            }}
+            style={{
+              position: "absolute",
+              transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+              pointerEvents: "all",
+              zIndex: 20,
+            }}
+            className="nodrag nopan max-w-[180px] cursor-pointer rounded-xl border border-[#E7E5E4] bg-[#FDFCF8]/95 px-2.5 py-1 text-center text-[11px] font-medium leading-tight text-[#292524] shadow-sm transition-colors hover:border-[#292524]"
+          >
+            <span className="line-clamp-2 break-words">{relationText}</span>
+          </button>
+        </EdgeLabelRenderer>
+      )}
+    </>
+  );
+}
+
+const edgeTypes = { lineageEdge: LineageEdgeCard };
+
 function extractYearNum(dateStr?: string | null): number {
   if (!dateStr) return 9999;
   const m = dateStr.match(/\b(19|20)\d{2}\b/);
@@ -223,7 +289,7 @@ export function LineageMatrixView({
         nodes.push({
           id: rawNode.node_id,
           type: "lineageCard",
-          position: { x: colIdx * 290, y: rowIdx * 165 },
+          position: { x: colIdx * 450, y: rowIdx * 195 },
           data: {
             rawNode,
             yearsUnmutated: lineage?.years_unmutated,
@@ -233,27 +299,33 @@ export function LineageMatrixView({
       colIdx += 1;
     }
 
-    const edges: Edge[] = (lineage?.edges ?? []).map((e, idx) => {
+    const edges: Edge<LineageEdgeData>[] = (lineage?.edges ?? []).map((e, idx) => {
       const styleMeta =
         EDGE_COLORS[e.edge_type] ?? EDGE_COLORS.REGISTERED_TRANSFER;
       return {
         id: `e-${e.source_node_id}-${e.target_node_id}-${idx}`,
+        type: "lineageEdge",
         source: e.source_node_id,
         target: e.target_node_id,
-        label: e.relation,
         animated: styleMeta.dashed,
         style: {
           stroke: styleMeta.stroke,
           strokeWidth: 2,
           strokeDasharray: styleMeta.dashed ? "6 4" : undefined,
         },
-        labelStyle: { fill: "#292524", fontSize: 11, fontWeight: 500 },
-        labelBgStyle: { fill: "#FDFCF8", fillOpacity: 0.9 },
         markerEnd: {
           type: MarkerType.ArrowClosed,
           color: styleMeta.stroke,
         },
-        data: e as unknown as Record<string, unknown>,
+        data: {
+          rawEdge: e,
+          stroke: styleMeta.stroke,
+          dashed: styleMeta.dashed,
+          onInspect: (edge) => {
+            setInspectedNode(null);
+            setInspectedEdge(edge);
+          },
+        },
       };
     });
 
@@ -393,17 +465,16 @@ export function LineageMatrixView({
                     nodes={rfNodes}
                     edges={rfEdges}
                     nodeTypes={nodeTypes}
+                    edgeTypes={edgeTypes}
                     fitView
-                    fitViewOptions={{ padding: 0.2 }}
+                    fitViewOptions={{ padding: 0.22 }}
                     onNodeClick={(_, node) => {
                       setInspectedEdge(null);
                       setInspectedNode(node.data.rawNode);
                     }}
                     onEdgeClick={(_, edge) => {
                       setInspectedNode(null);
-                      setInspectedEdge(
-                        (edge.data as unknown as TitleLineageEdge) ?? null
-                      );
+                      setInspectedEdge(edge.data?.rawEdge ?? null);
                     }}
                   >
                     <Background color="#E7E5E4" gap={20} />

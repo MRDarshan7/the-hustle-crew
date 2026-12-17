@@ -87,9 +87,16 @@ export function deleteCase(caseId: string): Promise<void> {
 
 export function createBlindCaseFromBundle(
   bundleId: string,
-  caseName?: string
+  options?: string | { caseName?: string; reuseExisting?: boolean }
 ): Promise<CaseDetail> {
-  const qs = caseName ? `?case_name=${encodeURIComponent(caseName)}` : "";
+  const params = new URLSearchParams();
+  if (typeof options === "string") {
+    if (options.trim()) params.set("case_name", options.trim());
+  } else if (options) {
+    if (options.caseName?.trim()) params.set("case_name", options.caseName.trim());
+    if (options.reuseExisting) params.set("reuse_existing", "true");
+  }
+  const qs = params.toString() ? `?${params.toString()}` : "";
   return requestJson<CaseDetail>(
     `/api/cases/from-bundle/${encodeURIComponent(bundleId)}${qs}`,
     { method: "POST" }

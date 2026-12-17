@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, Field
@@ -24,7 +25,7 @@ from ..schemas import (
     SiloType,
     TitleLineageGraph,
 )
-from .lineage_graph import SpellingCluster
+from .lineage_graph import SpellingCluster, sort_extractions_canonically
 from .silo_extractor import map_document_type_to_silo
 
 EXTENT_DRIFT_TOLERANCE_ACRES = 0.01
@@ -131,6 +132,28 @@ def compute_silo_completeness(
     return results
 
 
+def _normalize_latin_tokens(val: str) -> List[str]:
+    tokens = re.findall(r"[a-z]{2,}", val.lower())
+    return [t for t in tokens if t not in {"sri", "smt", "thiru", "mr", "mrs", "ms", "late"}]
+
+
+def _names_fuzzy_match(name_a: str, name_b: str) -> bool:
+    tokens_a = _normalize_latin_tokens(name_a)
+    tokens_b = _normalize_latin_tokens(name_b)
+    if not tokens_a or not tokens_b:
+        return False
+    for ta in tokens_a:
+        for tb in tokens_b:
+            if ta == tb or SequenceMatcher(None, ta, tb).ratio() >= 0.84:
+                return True
+    return False
+
+
+def _extract_year(text: str) -> Optional[int]:
+    m = re.search(r"\b((?:19|20)\d{2})\b", text)
+    return int(m.group(1)) if m else None
+
+
 def _check_kist_arithmetic(
     extractions: Sequence[GeminiLandDocumentExtraction],
 ) -> List[str]:
@@ -140,7 +163,7 @@ def _check_kist_arithmetic(
         flags=re.IGNORECASE,
     )
     arrears_re = re.compile(
-        r"(?:unpaid\s*kist|kist\s*arrears|arrears)[^\d]{0,20}(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d+)?)",
+        r"(?:unpaid\s*kist|kist\s*arrears|pending\s*kist[^0-9]{0,25}|land\s*tax\s*arrears|arrears\s*(?:of)?|கஸ்து|கிஸ்து)[^\d]{0,20}(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d+)?)",
         flags=re.IGNORECASE,
     )
     for ext in extractions:
@@ -310,7 +333,6 @@ def run_deterministic_audit_checks(
             nature_low = enc.nature.lower()
             if not enc.discharge_recorded:
                 if "mortgage" in nature_low or "hypothecation" in nature_low:
-                    kist_suffix = f" ({findings.kist_notes[0]})" if findings.kist_notes else ""
                     discrepancies.append(
                         DiscrepancyItem(
                             discrepancy_id=f"DET-MORTGAGE-{enc.doc_no_year}",
@@ -319,12 +341,11 @@ def run_deterministic_audit_checks(
                             resolution_track=ResolutionTrack.ADMINISTRATIVE_OR_CONSENSUAL,
                             summary=(
                                 f"Uncancelled mortgage {enc.doc_no_year} ({enc.nature}) in favor of "
-                                f"{enc.claimant} with no registered Discharge Receipt{kist_suffix}."
+                                f"{enc.claimant} with no registered Discharge Receipt."
                             ),
                             conflicting_sources=[ext.source_file],
                             remediation_action=(
-                                f"Settle dues with {enc.claimant}, register a Discharge Receipt at the SRO, "
-                                "and clear any pending kist arrears."
+                                f"Settle dues with {enc.claimant} and register a Discharge Receipt at the SRO."
                             ),
                             legal_pattern_ref="pattern_03_ec_cooperative_mortgage_subdivision.md",
                         )
@@ -347,38 +368,95 @@ def run_deterministic_audit_checks(
                         )
                     )
 
-    # 5. Unmutated deceased pattadar
-    has_death_evidence = any(
-        ext.document_type == DocumentType.DEATH_CERTIFICATE
-        or any(
-            k in (" ".join(ext.extracted_fields.handwritten_margin_notes + ext.anomalies_observed)).lower()
-            for k in ("expired", "deceased", "died", "death")
-        )
-        or any(
-            p.status_note and any(k in p.status_note.lower() for k in ("deceased", "died", "expired"))
-            for p in ext.extracted_fields.parties
-        )
-        for ext in extractions
+    # 5. Unmutated deceased pattadar (operates strictly on AI-extracted fields)
+    deceased_names: List[str] = []
+    death_years: List[int] = []
+    death_sources: List[str] = []
+    explicit_unmutated_note = False
+
+    death_name_re = re.compile(
+        r"(?:pattadar|owner|பட்டாதாரர்)\s+([A-Za-z.\s]{3,40}?)\s+(?:is\s+)?(?:deceased|expired|died|இறந்துவிட்டார்)",
+        flags=re.IGNORECASE,
     )
-    patta_docs = [e for e in extractions if e.document_type == DocumentType.PATTA_CHITTA]
-    if has_death_evidence and patta_docs:
-        patta_unmutated = (
-            lineage_graph is not None and lineage_graph.patta_mutated is False
-        ) or any(
-            "unmutated" in " ".join(p.anomalies_observed + p.extracted_fields.handwritten_margin_notes).lower()
-            or "deceased" in " ".join(p.anomalies_observed + p.extracted_fields.handwritten_margin_notes).lower()
-            or any(
-                party.status_note and "deceased" in party.status_note.lower()
-                for party in p.extracted_fields.parties
+    for ext in extractions:
+        blobs = list(ext.extracted_fields.handwritten_margin_notes) + list(ext.anomalies_observed)
+        joined = " | ".join(blobs)
+        joined_low = joined.lower()
+        doc_has_death = ext.document_type == DocumentType.DEATH_CERTIFICATE or any(
+            kw in joined_low for kw in ("expired", "deceased", "died", "death", "இறந்து")
+        )
+        for p in ext.extracted_fields.parties:
+            role_low = (p.role or "").lower()
+            note_low = (p.status_note or "").lower()
+            if any(k in f"{role_low} {note_low}" for k in ("deceased", "died", "expired")):
+                doc_has_death = True
+                deceased_names.append(p.name)
+                yr = _extract_year(note_low)
+                if yr:
+                    death_years.append(yr)
+        for m in death_name_re.finditer(joined):
+            deceased_names.append(m.group(1).strip())
+        if doc_has_death:
+            death_sources.append(ext.source_file)
+            for blob in blobs:
+                if any(k in blob.lower() for k in ("deceased", "expired", "died", "death", "இறந்து")):
+                    yr = _extract_year(blob)
+                    if yr:
+                        death_years.append(yr)
+        if any(
+            kw in joined_low
+            for kw in (
+                "no legal heir mutation",
+                "not been transferred to legal heirs",
+                "has not been legally mutated",
+                "patta.*not mutated",
+                "unmutated",
+                "வாரிசு மாற்றம் செய்யப்படவில்லை",
             )
+        ):
+            explicit_unmutated_note = True
+
+    ec_docs = [e for e in extractions if e.document_type == DocumentType.ENCUMBRANCE_CERTIFICATE]
+    earliest_death_year = min(death_years) if death_years else None
+    post_death_registered_transfer = False
+    if earliest_death_year is not None:
+        for ec in ec_docs:
+            for enc in ec.extracted_fields.encumbrance_entries:
+                enc_yr = _extract_year(enc.doc_no_year)
+                if enc_yr and enc_yr > earliest_death_year:
+                    if any(t in enc.nature.lower() for t in ("sale", "partition", "settlement", "release")):
+                        post_death_registered_transfer = True
+
+    patta_docs = [e for e in extractions if e.document_type == DocumentType.PATTA_CHITTA]
+    if (deceased_names or death_sources) and patta_docs:
+        patta_party_matches_deceased = any(
+            _names_fuzzy_match(party.name, dname)
             for p in patta_docs
+            for party in p.extracted_fields.parties
+            for dname in deceased_names
+        )
+        patta_unmutated = (
+            (lineage_graph is not None and lineage_graph.patta_mutated is False)
+            or (patta_party_matches_deceased and not post_death_registered_transfer)
+            or (explicit_unmutated_note and not (lineage_graph is not None and lineage_graph.patta_mutated is True))
+            or any(
+                "unmutated" in " ".join(p.anomalies_observed + p.extracted_fields.handwritten_margin_notes).lower()
+                or "deceased" in " ".join(p.anomalies_observed + p.extracted_fields.handwritten_margin_notes).lower()
+                or any(
+                    party.status_note and "deceased" in party.status_note.lower()
+                    for party in p.extracted_fields.parties
+                )
+                for p in patta_docs
+            )
         )
         if patta_unmutated:
-            yrs = (
-                f" ({lineage_graph.years_unmutated} years unmutated)"
+            yrs_val = (
+                lineage_graph.years_unmutated
                 if lineage_graph and lineage_graph.years_unmutated is not None
-                else ""
+                else ((2026 - earliest_death_year) if earliest_death_year else None)
             )
+            yrs = f" ({yrs_val} years unmutated)" if yrs_val is not None else ""
+            src_docs = sorted({*(p.source_file for p in patta_docs), *death_sources})
             discrepancies.append(
                 DiscrepancyItem(
                     discrepancy_id="DET-DECEASED-PATTADAR",
@@ -386,11 +464,11 @@ def run_deterministic_audit_checks(
                     severity=DiscrepancySeverity.CRITICAL,
                     resolution_track=(
                         ResolutionTrack.REVENUE_AUTHORITY_DECISION
-                        if lineage_graph and (lineage_graph.years_unmutated or 0) >= 10
+                        if (yrs_val or 0) >= 10
                         else ResolutionTrack.ADMINISTRATIVE_OR_CONSENSUAL
                     ),
                     summary=f"Patta remains in deceased owner's name without legal-heir mutation{yrs}.",
-                    conflicting_sources=[p.source_file for p in patta_docs],
+                    conflicting_sources=src_docs,
                     remediation_action=(
                         "Obtain Legal Heirship (Varisu) Certificate and apply to the Tahsildar for Patta mutation."
                     ),
@@ -398,50 +476,91 @@ def run_deterministic_audit_checks(
                 )
             )
 
-    # 6. Informal transfer / Koorchit vs EC
-    ec_docs = [e for e in extractions if e.document_type == DocumentType.ENCUMBRANCE_CERTIFICATE]
-    informal_docs = [
-        e
-        for e in extractions
-        if e.document_type in {DocumentType.FAMILY_KOORCHIT, DocumentType.PRIVATE_SALE_MEMO}
-    ]
-    if informal_docs and ec_docs:
-        ec_has_partition = any(
-            "partition" in enc.nature.lower()
-            for ec in ec_docs
-            for enc in ec.extracted_fields.encumbrance_entries
-        )
-        if not ec_has_partition:
-            has_sale_memo = any(
-                e.document_type == DocumentType.PRIVATE_SALE_MEMO
-                or any(
-                    kw in note.lower()
-                    for note in (
-                        list(e.extracted_fields.handwritten_margin_notes)
-                        + list(e.anomalies_observed)
-                        + [enc.nature for enc in e.extracted_fields.encumbrance_entries]
-                    )
-                    for kw in ("sale memo", "private sale", "sale agreement", "cash receipt")
-                )
-                for e in informal_docs
+    # 6. Informal transfer / Koorchit / Absent or omitted co-heir vs EC
+    koorchit_docs = [e for e in extractions if e.document_type == DocumentType.FAMILY_KOORCHIT]
+    sale_memo_docs = [e for e in extractions if e.document_type == DocumentType.PRIVATE_SALE_MEMO]
+    informal_docs = koorchit_docs + sale_memo_docs
+
+    ec_has_partition = any(
+        any(tok in enc.nature.lower() for tok in ("partition", "release", "settlement"))
+        for ec in ec_docs
+        for enc in ec.extracted_fields.encumbrance_entries
+    )
+    absent_clue_sources: List[str] = []
+    absent_keywords = (
+        "absent",
+        "overseas",
+        "singapore",
+        "dubai",
+        "did not give consent",
+        "without consent",
+        "not signed",
+        "non-signatory",
+        "omitted",
+        "பிற வாரிசுகள் சம்மதம்",
+        "சம்மதம் / பதிவு",
+    )
+    for ext in extractions:
+        doc_blob = " ".join(
+            list(ext.extracted_fields.handwritten_margin_notes)
+            + list(ext.anomalies_observed)
+            + [f"{p.role or ''} {p.status_note or ''}" for p in ext.extracted_fields.parties]
+        ).lower()
+        if any(kw in doc_blob for kw in absent_keywords):
+            absent_clue_sources.append(ext.source_file)
+
+    if ((koorchit_docs and not ec_has_partition) or absent_clue_sources):
+        src_docs = sorted({*(d.source_file for d in koorchit_docs), *absent_clue_sources, *(ec.source_file for ec in ec_docs)})
+        discrepancies.append(
+            DiscrepancyItem(
+                discrepancy_id="DET-ABSENT-COHEIR",
+                category=DiscrepancyCategory.ABSENT_CO_HEIR_UNPARTITIONED,
+                severity=DiscrepancySeverity.HIGH,
+                resolution_track=ResolutionTrack.ADMINISTRATIVE_OR_CONSENSUAL,
+                summary=(
+                    "Unregistered oral/koorchit family arrangement without registered partition or verified consent "
+                    "from all absent/overseas co-heirs."
+                ),
+                conflicting_sources=src_docs,
+                remediation_action=(
+                    "Share bilingual co-heir brief, obtain verified consent or consular POA from absent co-heirs, "
+                    "and execute a registered Partition or Release Deed at the SRO."
+                ),
+                legal_pattern_ref="pattern_01_oral_partition_unmutated_patta_heirs.md",
             )
-            if has_sale_memo:
-                discrepancies.append(
-                    DiscrepancyItem(
-                        discrepancy_id="DET-UNREG-TRANSFER",
-                        category=DiscrepancyCategory.UNREGISTERED_CHAIN_TRANSFER,
-                        severity=DiscrepancySeverity.CRITICAL,
-                        resolution_track=ResolutionTrack.CIVIL_COURT_MATTER,
-                        summary=(
-                            "Unregistered Koorchit / hand-to-hand private sale memo exists outside "
-                            "the Sub-Registrar Encumbrance Certificate."
-                        ),
-                        conflicting_sources=[d.source_file for d in informal_docs + ec_docs],
-                        remediation_action=(
-                            "Resolve unregistered transfer claims through formal settlement or Civil Court adjudication."
-                        ),
-                    )
+        )
+
+    if informal_docs and ec_docs and not ec_has_partition:
+        has_sale_memo = any(
+            e.document_type == DocumentType.PRIVATE_SALE_MEMO
+            or any(
+                kw in note.lower()
+                for note in (
+                    list(e.extracted_fields.handwritten_margin_notes)
+                    + list(e.anomalies_observed)
+                    + [enc.nature for enc in e.extracted_fields.encumbrance_entries]
                 )
+                for kw in ("sale memo", "private sale", "sale agreement", "cash receipt")
+            )
+            for e in informal_docs
+        )
+        if has_sale_memo:
+            discrepancies.append(
+                DiscrepancyItem(
+                    discrepancy_id="DET-UNREG-TRANSFER",
+                    category=DiscrepancyCategory.UNREGISTERED_CHAIN_TRANSFER,
+                    severity=DiscrepancySeverity.CRITICAL,
+                    resolution_track=ResolutionTrack.CIVIL_COURT_MATTER,
+                    summary=(
+                        "Unregistered hand-to-hand private sale memo exists outside "
+                        "the Sub-Registrar Encumbrance Certificate."
+                    ),
+                    conflicting_sources=[d.source_file for d in informal_docs + ec_docs],
+                    remediation_action=(
+                        "Resolve unregistered transfer claims through formal settlement or Civil Court adjudication."
+                    ),
+                )
+            )
 
     findings.discrepancies = discrepancies
     return findings
@@ -517,13 +636,14 @@ class CrossRegisterDiscrepancyAuditor:
         spelling_clusters: Optional[List[SpellingCluster]] = None,
         display_labels: Optional[Dict[str, str]] = None,
     ) -> Tuple[List[SiloCompleteness], RegisterComparisonMatrix, List[DiscrepancyItem]]:
-        det = run_deterministic_audit_checks(extractions, lineage_graph)
+        ordered_extractions = sort_extractions_canonically(extractions)
+        det = run_deterministic_audit_checks(ordered_extractions, lineage_graph)
 
         prompt_payload = {
             "case_id": case_id,
             "extractions": [
                 e.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
-                for e in extractions
+                for e in ordered_extractions
             ],
             "lineage_graph": lineage_graph.model_dump(
                 mode="json", exclude_none=True, exclude_defaults=True
@@ -545,6 +665,7 @@ class CrossRegisterDiscrepancyAuditor:
             system_instruction=_AUDITOR_SYSTEM_INSTRUCTION,
             gemini_model=self.settings.GEMINI_PRO_MODEL,
             groq_model=self.settings.GROQ_MODEL,
+            thinking_level="MEDIUM",
             stage="agent3:discrepancy_auditor",
         )
 
@@ -568,11 +689,19 @@ class CrossRegisterDiscrepancyAuditor:
                 if row.source_alias in display_labels:
                     row.display_label = display_labels[row.source_alias]
 
+        summary_note = llm_out.summary_note
+        if det.kist_notes:
+            kist_line = "Land Tax / Kist Arrears: " + "; ".join(det.kist_notes)
+            if summary_note and "kist" not in summary_note.lower():
+                summary_note = f"{summary_note}\n\n{kist_line}"
+            elif not summary_note:
+                summary_note = kist_line
+
         matrix = RegisterComparisonMatrix(
             case_id=case_id,
             rows=rows,
             consistent_fields=llm_out.consistent_fields,
             conflicting_fields=llm_out.conflicting_fields,
-            summary_note=llm_out.summary_note,
+            summary_note=summary_note,
         )
         return det.silo_completeness, matrix, merged

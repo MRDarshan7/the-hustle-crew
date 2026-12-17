@@ -315,6 +315,34 @@ def get_case(db_path: Path, case_id: str) -> Optional[Dict[str, Any]]:
     return _row_to_case_dict(row)
 
 
+def get_latest_completed_case_for_bundle(
+    db_path: Path,
+    bundle_id: str,
+) -> Optional[Dict[str, Any]]:
+    """Return the latest finished/scored case matching a bundle_id, or None."""
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT c.*
+            FROM cases c
+            WHERE c.bundle_id = ?
+              AND c.current_stage = 'DONE'
+              AND EXISTS (
+                  SELECT 1 FROM readiness_assessments r WHERE r.case_id = c.case_id
+              )
+              AND EXISTS (
+                  SELECT 1 FROM audit_results a WHERE a.case_id = c.case_id
+              )
+            ORDER BY c.updated_at DESC, c.created_at DESC
+            LIMIT 1
+            """,
+            (bundle_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    return _row_to_case_dict(row)
+
+
 def list_cases(db_path: Path) -> List[Dict[str, Any]]:
     with get_connection(db_path) as conn:
         rows = conn.execute(
@@ -471,11 +499,15 @@ def get_cached_extraction_by_sha256(
     db_path: Path,
     sha256: str,
     extractor_version: str = "v2_ps1_bilingual",
+    model_name: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     with get_connection(db_path) as conn:
         row = conn.execute(
-            "SELECT * FROM extraction_cache WHERE sha256 = ? AND extractor_version = ?",
-            (sha256, extractor_version),
+            """
+            SELECT * FROM extraction_cache
+            WHERE sha256 = ? AND extractor_version = ? AND (model_name = ? OR ? IS NULL)
+            """,
+            (sha256, extractor_version, model_name, model_name),
         ).fetchone()
     if row is None:
         return None
@@ -1063,7 +1095,7 @@ def replace_co_heirs_preserving_discussions(
 def get_pipeline_cache(
     db_path: Path,
     doc_set_sha256: str,
-    pipeline_version: str = "v2_ps1_full",
+    pipeline_version: str = "v3_ps1_consistent",
 ) -> Optional[Dict[str, Any]]:
     with get_connection(db_path) as conn:
         row = conn.execute(

@@ -114,6 +114,10 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("GEMINI_API_KEYS", "")
     monkeypatch.setenv("GEMINI_API_KEY", "")
     monkeypatch.setenv("GROQ_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEYS", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setenv("NEW_API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_ENABLED", "false")
     get_settings.cache_clear()
     app = create_app()
     with TestClient(app) as test_client:

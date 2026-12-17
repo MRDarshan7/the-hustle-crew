@@ -80,7 +80,7 @@ class SiloDocumentExtractor:
         self.router = router
         self.settings = settings or get_settings()
 
-    async def extract_and_summarize(
+    def extract_and_summarize_sync(
         self,
         file_path: Path,
         neutral_alias: str,
@@ -90,13 +90,22 @@ class SiloDocumentExtractor:
         use_cache: bool = True,
         file_sha256: Optional[str] = None,
     ) -> Tuple[GeminiLandDocumentExtraction, FamilyDocumentSummary]:
-        """Extract structured fields and EN/TA family summary, using SHA-256 cache when enabled."""
+        """Extract structured fields and EN/TA family summary, using SHA-256 + model cache when enabled."""
         db_path = self.settings.resolved_database_path
         sha256 = file_sha256 or db.compute_file_sha256(file_path)
 
+        active_model = (
+            self.settings.OPENROUTER_MODEL
+            if self.settings.openrouter_configured
+            else self.settings.GEMINI_FLASH_MODEL
+        )
+
         if use_cache and not force_reextract:
             cached = db.get_cached_extraction_by_sha256(
-                db_path, sha256, extractor_version=EXTRACTOR_VERSION
+                db_path,
+                sha256,
+                extractor_version=EXTRACTOR_VERSION,
+                model_name=active_model,
             )
             if cached is not None and cached.get("extraction") and cached.get("family_summary"):
                 extraction = GeminiLandDocumentExtraction.model_validate(cached["extraction"])
@@ -117,20 +126,38 @@ class SiloDocumentExtractor:
             + "`) and `family_summary` in valid JSON."
         )
 
-        bundle = await self.router.generate_multimodal_structured(
-            file_path=file_path,
-            prompt=prompt,
-            model_cls=DocumentExtractionBundle,
-            system_instruction=_EXTRACTOR_SYSTEM_INSTRUCTION,
-            model_name=self.settings.GEMINI_FLASH_MODEL,
-            dpi=190,
-            stage=f"agent1:{neutral_alias}",
-        )
+        if hasattr(self.router, "generate_multimodal_structured_sync"):
+            bundle = self.router.generate_multimodal_structured_sync(
+                file_path=file_path,
+                prompt=prompt,
+                model_cls=DocumentExtractionBundle,
+                system_instruction=_EXTRACTOR_SYSTEM_INSTRUCTION,
+                model_name=self.settings.GEMINI_FLASH_MODEL,
+                dpi=190,
+                thinking_level="LOW",
+                stage=f"agent1:{neutral_alias}",
+            )
+        else:
+            import asyncio
+
+            bundle = asyncio.run(
+                self.router.generate_multimodal_structured(
+                    file_path=file_path,
+                    prompt=prompt,
+                    model_cls=DocumentExtractionBundle,
+                    system_instruction=_EXTRACTOR_SYSTEM_INSTRUCTION,
+                    model_name=self.settings.GEMINI_FLASH_MODEL,
+                    dpi=190,
+                    thinking_level="LOW",
+                    stage=f"agent1:{neutral_alias}",
+                )
+            )
 
         extraction = bundle.extraction
         extraction.source_file = neutral_alias
         summary = bundle.family_summary
         silo = map_document_type_to_silo(extraction.document_type)
+        recorded_model = getattr(self.router, "last_model_used", None) or active_model
 
         db.upsert_cached_extraction(
             db_path,
@@ -138,8 +165,31 @@ class SiloDocumentExtractor:
             document_type=extraction.document_type.value,
             extraction=extraction.model_dump(mode="json"),
             family_summary=summary.model_dump(mode="json"),
-            model_name=self.settings.GEMINI_FLASH_MODEL,
+            model_name=recorded_model,
             extractor_version=EXTRACTOR_VERSION,
             silo=silo.value,
         )
         return extraction, summary
+
+    async def extract_and_summarize(
+        self,
+        file_path: Path,
+        neutral_alias: str,
+        hint_document_type: Optional[DocumentType] = None,
+        *,
+        force_reextract: bool = False,
+        use_cache: bool = True,
+        file_sha256: Optional[str] = None,
+    ) -> Tuple[GeminiLandDocumentExtraction, FamilyDocumentSummary]:
+        """Async wrapper delegating to extract_and_summarize_sync without extra event loops."""
+        import asyncio
+
+        return await asyncio.to_thread(
+            self.extract_and_summarize_sync,
+            file_path=file_path,
+            neutral_alias=neutral_alias,
+            hint_document_type=hint_document_type,
+            force_reextract=force_reextract,
+            use_cache=use_cache,
+            file_sha256=file_sha256,
+        )

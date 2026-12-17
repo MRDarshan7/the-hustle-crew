@@ -19,6 +19,8 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_GEMINI_FLASH_MODEL = "gemini-3-flash-preview"
 DEFAULT_GEMINI_PRO_MODEL = "gemini-3-flash-preview"
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_OPENROUTER_MODEL = "google/gemini-3-flash-preview"
 
 
 def _parse_csv_items(raw: Optional[str]) -> List[str]:
@@ -69,6 +71,14 @@ class Settings(BaseSettings):
     GROQ_API_KEYS: Optional[str] = None
     GROQ_MODEL: str = DEFAULT_GROQ_MODEL
 
+    # OpenRouter configuration (primary when enabled & keys configured)
+    OPENROUTER_ENABLED: bool = True
+    OPENROUTER_API_KEYS: Optional[str] = None
+    OPENROUTER_API_KEY: Optional[str] = None
+    NEW_API_KEY: Optional[str] = None
+    OPENROUTER_BASE_URL: str = DEFAULT_OPENROUTER_BASE_URL
+    OPENROUTER_MODEL: str = DEFAULT_OPENROUTER_MODEL
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def _parse_cors_origins(cls, value: Any) -> List[str]:
@@ -101,6 +111,25 @@ class Settings(BaseSettings):
     def _default_groq_model(cls, value: Any) -> str:
         s = str(value).strip() if value is not None else ""
         return s or DEFAULT_GROQ_MODEL
+
+    @field_validator("OPENROUTER_BASE_URL", mode="before")
+    @classmethod
+    def _default_openrouter_base_url(cls, value: Any) -> str:
+        s = str(value).strip().rstrip("/") if value is not None else ""
+        return s or DEFAULT_OPENROUTER_BASE_URL
+
+    @field_validator("OPENROUTER_MODEL", mode="before")
+    @classmethod
+    def _default_openrouter_model(cls, value: Any) -> str:
+        s = str(value).strip() if value is not None else ""
+        return s or DEFAULT_OPENROUTER_MODEL
+
+    @field_validator("OPENROUTER_ENABLED", mode="before")
+    @classmethod
+    def _default_openrouter_enabled(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return True
+        return value
 
     def _resolve_path(self, raw_path: str) -> Path:
         path = Path(raw_path)
@@ -153,6 +182,19 @@ class Settings(BaseSettings):
     @property
     def groq_configured(self) -> bool:
         return len(self.groq_keys_list) > 0
+
+    @property
+    def openrouter_keys_list(self) -> List[str]:
+        keys = _parse_csv_items(self.OPENROUTER_API_KEYS)
+        if not keys and self.OPENROUTER_API_KEY:
+            keys = _parse_csv_items(self.OPENROUTER_API_KEY)
+        if not keys and self.NEW_API_KEY:
+            keys = _parse_csv_items(self.NEW_API_KEY)
+        return keys
+
+    @property
+    def openrouter_configured(self) -> bool:
+        return bool(self.OPENROUTER_ENABLED and len(self.openrouter_keys_list) > 0)
 
 
 @lru_cache(maxsize=1)

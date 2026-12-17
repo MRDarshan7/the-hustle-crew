@@ -70,10 +70,22 @@ export default function App() {
 
   const handleOpenBundle = async (bundleId: string) => {
     setErrorBanner(null);
-    setIsRunningPipeline(true);
     setRunningCaseId(null);
     try {
-      const created = await createBlindCaseFromBundle(bundleId);
+      const created = await createBlindCaseFromBundle(bundleId, {
+        reuseExisting: useCachedRun,
+      });
+      if (
+        useCachedRun &&
+        created.current_stage === "DONE" &&
+        created.latest_readiness != null
+      ) {
+        setActiveCase(created);
+        await refreshLists();
+        navigate("locker");
+        return;
+      }
+      setIsRunningPipeline(true);
       setRunningCaseId(created.case_id);
       const analyzed = await runCasePipeline(created.case_id, {
         useCache: useCachedRun,
@@ -146,10 +158,31 @@ export default function App() {
     }
   };
 
-  const handleUploadedCaseReady = async (detail: CaseDetail) => {
-    setActiveCase(detail);
-    await refreshLists();
-    navigate("locker");
+  const handleUploadCreated = async (caseId: string) => {
+    setErrorBanner(null);
+    setIsRunningPipeline(true);
+    setRunningCaseId(caseId);
+    try {
+      const analyzed = await runCasePipeline(caseId, {
+        useCache: false,
+        forceReextract: false,
+      });
+      setActiveCase(analyzed);
+      await refreshLists();
+      navigate("locker");
+    } catch (err) {
+      await refreshLists();
+      setErrorBanner(
+        err instanceof ApiError
+          ? `Uploaded pipeline error (${err.status}): ${err.detail}`
+          : err instanceof Error
+          ? err.message
+          : "Failed to analyze uploaded documents."
+      );
+    } finally {
+      setIsRunningPipeline(false);
+      setRunningCaseId(null);
+    }
   };
 
   return (
@@ -229,7 +262,7 @@ export default function App() {
       <UploadModal
         open={uploadModalOpen}
         onClose={() => setUploadModalOpen(false)}
-        onCaseReady={handleUploadedCaseReady}
+        onUploadCreated={(caseId) => void handleUploadCreated(caseId)}
       />
     </div>
   );

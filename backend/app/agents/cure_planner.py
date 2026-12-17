@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -54,10 +55,56 @@ Tasks:
 1. Build prioritized `cure_actions` mapped to `discrepancy_id` and `resolution_track`, with realistic `score_impact` (positive integer) and `required_artifact`.
 2. Write warm, neutral, accurate `co_heir_brief_en` (English) and `co_heir_brief_ta` (Tamil) explaining the current record status, what is missing, and how resident/absent/overseas/branch heirs can participate fairly.
 3. Draft ALL four structured Markdown documents in `artifacts`:
-   - `tahsildar_mutation_petition`: Application to the jurisdictional Tahsildar / Taluk Head Surveyor for Patta mutation, A-Register correlation, and FMB boundary verification (citing neutral document aliases).
+   - `tahsildar_mutation_petition`: Application to the jurisdictional Tahsildar / Taluk Head Surveyor for Patta mutation, A-Register correlation, FMB boundary verification, and any kist arrears clearance (citing neutral document aliases).
    - `co_heir_release_or_partition_brief`: Family consensus & co-heir participation memo (with EN + TA summary blocks) outlining registered Partition / Release Deed or consular POA steps.
    - `affidavit_name_and_survey`: One-and-the-Same Identity & Survey Correlation Affidavit draft reconciling Tamil/English transliteration variants and pre-resurvey/resurvey references.
-   - `advocate_court_dossier`: Structured Legal & Authority Escalation Dossier summarizing chain gaps, uncancelled encumbrances/GPAs, unregistered memos, informal credit demands, and pending suits/inquiries for an Advocate or Civil Court."""
+   - `advocate_court_dossier`: Structured Legal & Authority Escalation Dossier summarizing chain gaps, uncancelled encumbrances/GPAs, unregistered memos, informal credit demands, and pending suits/inquiries for an Advocate or Civil Court.
+4. Format Markdown cleanly: never leave unclosed `**` bold markers (keep salutations like `Respected Sir/Madam,` as plain text, not `**Respected Sir/Madam,`)."""
+
+
+def _strip_unmatched_bold_in_line(line: str) -> str:
+    """Pair valid CommonMark '**' spans on a single line and remove only unmatched markers."""
+    positions = [m.start() for m in re.finditer(r"\*\*", line)]
+    if len(positions) % 2 == 0:
+        return line
+    if len(positions) == 1:
+        idx = positions[0]
+        return line[:idx] + line[idx + 2 :]
+
+    # Stack match: opening '**' has non-whitespace after it; closing '**' has non-whitespace before it.
+    open_stack: List[int] = []
+    unmatched: List[int] = []
+    for pos in positions:
+        before = line[pos - 1] if pos > 0 else " "
+        after = line[pos + 2] if pos + 2 < len(line) else " "
+        can_close = not before.isspace()
+        can_open = not after.isspace()
+        if can_close and open_stack:
+            open_stack.pop()
+        elif can_open:
+            open_stack.append(pos)
+        else:
+            unmatched.append(pos)
+
+    to_remove = sorted(set(unmatched + open_stack), reverse=True)
+    result = line
+    for pos in to_remove:
+        result = result[:pos] + result[pos + 2 :]
+    return result
+
+
+def sanitize_artifact_markdown(text: str) -> str:
+    """Remove stray unmatched '**' markers so drafted petitions render cleanly in Markdown."""
+    if not text:
+        return text
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    paragraphs = normalized.split("\n\n")
+    fixed_paragraphs: List[str] = []
+    for para in paragraphs:
+        if para.count("**") % 2 == 1:
+            para = "\n".join(_strip_unmatched_bold_in_line(ln) for ln in para.split("\n"))
+        fixed_paragraphs.append(para)
+    return "\n\n".join(fixed_paragraphs)
 
 
 def _load_reference_snippets(settings: Settings, max_chars: int = 1600) -> str:
@@ -132,6 +179,7 @@ class CurePlannerAndDrafter:
             system_instruction=_CURE_SYSTEM_INSTRUCTION,
             gemini_model=self.settings.GEMINI_PRO_MODEL,
             groq_model=self.settings.GROQ_MODEL,
+            thinking_level="LOW",
             stage="agent4:cure_planner",
         )
 
@@ -172,7 +220,7 @@ class CurePlannerAndDrafter:
                     artifact_type=art_type,
                     title=drafted.title,
                     language=drafted.language,
-                    content_markdown=drafted.content_markdown,
+                    content_markdown=sanitize_artifact_markdown(drafted.content_markdown),
                     created_at=now,
                 )
             )
