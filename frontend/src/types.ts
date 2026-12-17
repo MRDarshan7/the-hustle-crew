@@ -391,6 +391,24 @@ export interface CaseArtifactRecord {
   created_at: string;
 }
 
+export interface StageProgressItem {
+  stage: string;
+  status: string;
+  elapsed_ms?: number | null;
+  provider_slot?: string | null;
+  detail?: string | null;
+}
+
+export interface CaseStatusResponse {
+  case_id: string;
+  status: CaseStatus;
+  current_stage: string;
+  stage_progress: StageProgressItem[];
+  run_mode?: string | null;
+  error_message?: string | null;
+  updated_at: string;
+}
+
 export interface AuditResultPayload {
   audit_id: string;
   case_id: string;
@@ -403,6 +421,7 @@ export interface AuditResultPayload {
   discrepancies: DiscrepancyItem[];
   cure_actions: CureAction[];
   provider_trace: Record<string, Record<string, unknown>>;
+  timings_ms?: Record<string, number>;
   created_at: string;
 }
 
@@ -425,6 +444,10 @@ export interface CaseDetail {
   case_name: string;
   case_type?: string | null;
   status: CaseStatus;
+  current_stage?: string;
+  stage_progress?: StageProgressItem[];
+  run_mode?: string | null;
+  error_message?: string | null;
   jurisdiction?: Jurisdiction | null;
   canonical_property?: Record<string, unknown> | null;
   language_detected: string[];

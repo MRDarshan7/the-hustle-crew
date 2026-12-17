@@ -2,6 +2,7 @@ import type {
   BundleSummary,
   CaseArtifactRecord,
   CaseDetail,
+  CaseStatusResponse,
   CaseSummary,
   CoHeirCreateRequest,
   CoHeirCreateResponse,
@@ -70,6 +71,12 @@ export function listCases(): Promise<CaseSummary[]> {
 
 export function getCase(caseId: string): Promise<CaseDetail> {
   return requestJson<CaseDetail>(`/api/cases/${encodeURIComponent(caseId)}`);
+}
+
+export function getCaseStatus(caseId: string): Promise<CaseStatusResponse> {
+  return requestJson<CaseStatusResponse>(
+    `/api/cases/${encodeURIComponent(caseId)}/status`
+  );
 }
 
 export function deleteCase(caseId: string): Promise<void> {

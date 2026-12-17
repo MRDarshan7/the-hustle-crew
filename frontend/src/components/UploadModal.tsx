@@ -1,7 +1,13 @@
-import { FileText, Loader2, UploadCloud, X } from "lucide-react";
+import { CheckCircle2, FileText, Loader2, UploadCloud, X } from "lucide-react";
 import { useState, type DragEvent, type FormEvent } from "react";
-import { ApiError, runCasePipeline, uploadCaseDocuments } from "../api";
-import type { CaseDetail } from "../types";
+import {
+  ApiError,
+  getCaseStatus,
+  runCasePipeline,
+  uploadCaseDocuments,
+} from "../api";
+import type { CaseDetail, StageProgressItem } from "../types";
+import { formatDurationMs } from "../utils/display";
 
 interface UploadModalProps {
   open: boolean;
@@ -9,13 +15,13 @@ interface UploadModalProps {
   onCaseReady: (detail: CaseDetail) => void;
 }
 
-const UPLOAD_STEPS = [
-  "Uploading PDFs & scans safely to workspace",
-  "Extracting EN/TA fields & family summaries",
-  "Mapping lineage & co-heir branches",
-  "Auditing register discrepancies & matrix",
-  "Scoring 3-pillar readiness & drafting petitions",
-];
+const STAGE_TITLES: Record<string, string> = {
+  AGENT_1_EXTRACT: "Extracting EN/TA fields & family summaries",
+  AGENT_2_LINEAGE: "Mapping lineage & co-heir branches",
+  AGENT_3_AUDIT: "Auditing register discrepancies & matrix",
+  AGENT_4_CURE: "Drafting cure plan, briefs & petitions",
+  AGENT_5_SCORE: "Scoring 3-pillar title readiness",
+};
 
 export function UploadModal({ open, onClose, onCaseReady }: UploadModalProps) {
   const [files, setFiles] = useState<File[]>([]);
@@ -23,7 +29,8 @@ export function UploadModal({ open, onClose, onCaseReady }: UploadModalProps) {
   const [villageTaluk, setVillageTaluk] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [stepIdx, setStepIdx] = useState(0);
+  const [uploadStage, setUploadStage] = useState<string>("Uploading files...");
+  const [liveStages, setLiveStages] = useState<StageProgressItem[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!open) return null;
@@ -55,22 +62,26 @@ export function UploadModal({ open, onClose, onCaseReady }: UploadModalProps) {
     }
     setSubmitting(true);
     setErrorMsg(null);
-    setStepIdx(0);
+    setLiveStages([]);
+    setUploadStage("Uploading PDFs & scans safely to workspace...");
 
     const combinedTitle = [caseTitle.trim(), villageTaluk.trim()]
       .filter(Boolean)
       .join(" — ");
 
-    const timer = window.setInterval(() => {
-      setStepIdx((prev) => (prev < UPLOAD_STEPS.length - 1 ? prev + 1 : prev));
-    }, 3200);
-
+    let pollId: number | null = null;
     try {
       const created = await uploadCaseDocuments(
         files,
         combinedTitle || undefined
       );
-      setStepIdx(1);
+      setUploadStage("Running live 5-agent analysis...");
+      pollId = window.setInterval(() => {
+        void getCaseStatus(created.case_id)
+          .then((snap) => setLiveStages(snap.stage_progress))
+          .catch(() => {});
+      }, 700);
+
       const analyzed = await runCasePipeline(created.case_id, {
         useCache: false,
         forceReextract: false,
@@ -91,7 +102,7 @@ export function UploadModal({ open, onClose, onCaseReady }: UploadModalProps) {
         setErrorMsg(err instanceof Error ? err.message : "Upload failed.");
       }
     } finally {
-      window.clearInterval(timer);
+      if (pollId !== null) window.clearInterval(pollId);
       setSubmitting(false);
     }
   };
@@ -211,13 +222,39 @@ export function UploadModal({ open, onClose, onCaseReady }: UploadModalProps) {
           )}
 
           {submitting && (
-            <div className="rounded-2xl border border-[#D4CEE6] bg-[#EFEDF4]/60 p-3.5">
+            <div className="space-y-2 rounded-2xl border border-[#D4CEE6] bg-[#EFEDF4]/60 p-3.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#433878]">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>
-                  Step {stepIdx + 1} of {UPLOAD_STEPS.length}: {UPLOAD_STEPS[stepIdx]}
-                </span>
+                <span>{uploadStage}</span>
               </div>
+              {liveStages.length > 0 && (
+                <ul className="space-y-1 pt-1 text-[11px] text-[#292524]">
+                  {liveStages.map((s) => (
+                    <li
+                      key={s.stage}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <span className="flex items-center gap-1.5 truncate">
+                        {s.status === "DONE" || s.status === "CACHED" ? (
+                          <CheckCircle2 className="h-3 w-3 shrink-0 text-[#1F5132]" />
+                        ) : s.status === "RUNNING" ? (
+                          <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                        ) : (
+                          <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-[#A8A29E]" />
+                        )}
+                        <span className="truncate">
+                          {STAGE_TITLES[s.stage] ?? s.stage}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-[#78716C] tabular-nums">
+                        {s.elapsed_ms != null
+                          ? formatDurationMs(s.elapsed_ms)
+                          : s.status}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
 

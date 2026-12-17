@@ -107,3 +107,31 @@ export function formatOverallStatusLabel(status?: string | null): string {
   if (!status) return "Not Assessed";
   return status.replace(/_/g, " ");
 }
+
+export function standardizeDistrictName(name?: string | null): string {
+  if (!name) return "";
+  return name.replace(/\bTiruvallur\b/g, "Thiruvallur");
+}
+
+export function stripCaseSetPrefix(label: string): string {
+  return label.replace(/^(?:Case Record Set [A-Z0-9]+|Uploaded Land Record Set)\s+—\s+/i, "");
+}
+
+export function formatCaseTimestamp(iso?: string | null): string {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  return dt.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function formatDurationMs(ms?: number | null): string {
+  if (ms == null) return "";
+  if (ms < 1000) return `${ms} ms`;
+  return `${(ms / 1000).toFixed(1)} s`;
+}
+

@@ -37,6 +37,7 @@ export default function App() {
   const [activeCase, setActiveCase] = useState<CaseDetail | null>(null);
   const [useCachedRun, setUseCachedRun] = useState(true);
   const [isRunningPipeline, setIsRunningPipeline] = useState(false);
+  const [runningCaseId, setRunningCaseId] = useState<string | null>(null);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -70,8 +71,10 @@ export default function App() {
   const handleOpenBundle = async (bundleId: string) => {
     setErrorBanner(null);
     setIsRunningPipeline(true);
+    setRunningCaseId(null);
     try {
       const created = await createBlindCaseFromBundle(bundleId);
+      setRunningCaseId(created.case_id);
       const analyzed = await runCasePipeline(created.case_id, {
         useCache: useCachedRun,
         forceReextract: false,
@@ -89,6 +92,7 @@ export default function App() {
       );
     } finally {
       setIsRunningPipeline(false);
+      setRunningCaseId(null);
     }
   };
 
@@ -120,6 +124,7 @@ export default function App() {
     if (!activeCase) return;
     setErrorBanner(null);
     setIsRunningPipeline(true);
+    setRunningCaseId(activeCase.case_id);
     try {
       const updated = await runCasePipeline(activeCase.case_id, {
         useCache: false,
@@ -137,6 +142,7 @@ export default function App() {
       );
     } finally {
       setIsRunningPipeline(false);
+      setRunningCaseId(null);
     }
   };
 
@@ -215,7 +221,10 @@ export default function App() {
         />
       )}
 
-      <PipelineProgressOverlay visible={isRunningPipeline} />
+      <PipelineProgressOverlay
+        visible={isRunningPipeline}
+        caseId={runningCaseId}
+      />
 
       <UploadModal
         open={uploadModalOpen}
