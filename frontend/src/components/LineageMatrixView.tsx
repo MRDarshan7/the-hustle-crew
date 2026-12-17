@@ -1,27 +1,29 @@
 import {
   Background,
   BaseEdge,
-  Controls,
   EdgeLabelRenderer,
   Handle,
   MarkerType,
-  MiniMap,
   Position,
   ReactFlow,
   type Edge,
   type EdgeProps,
   type Node,
   type NodeProps,
+  type ReactFlowInstance,
 } from "@xyflow/react";
 import {
   AlertTriangle,
   Check,
+  Maximize2,
   MessageSquare,
   Plus,
   UserPlus,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { addMissingCoHeir, getCase, updateCoHeir } from "../api";
 import type {
   CaseDetail,
@@ -357,6 +359,10 @@ export function LineageMatrixView({
   const [inspectedEdge, setInspectedEdge] = useState<TitleLineageEdge | null>(
     null
   );
+  const rfInstanceRef = useRef<ReactFlowInstance<
+    Node<LineageNodeData>,
+    Edge<LineageEdgeData>
+  > | null>(null);
   const [expandedBriefHeirId, setExpandedBriefHeirId] = useState<string | null>(
     null
   );
@@ -721,10 +727,46 @@ export function LineageMatrixView({
                   ))}
                 </div>
 
-                {lineage?.years_unmutated != null && (
-                  <span className="rounded-full border border-[#FCA5A5] bg-[#FEE2E2] px-3 py-0.5 text-xs font-semibold text-[#991B1B] tabular-nums">
-                    Unmutated for {lineage.years_unmutated} years
-                  </span>
+                {rfNodes.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {lineage?.years_unmutated != null && (
+                      <span className="rounded-full border border-[#FCA5A5] bg-[#FEE2E2] px-3 py-0.5 text-xs font-semibold text-[#991B1B] tabular-nums">
+                        Unmutated for {lineage.years_unmutated} years
+                      </span>
+                    )}
+                    <div className="inline-flex items-center gap-1 rounded-full border border-[#E7E5E4] bg-[#FDFCF8] p-0.5">
+                      <button
+                        type="button"
+                        title="Zoom out"
+                        aria-label="Zoom out"
+                        onClick={() => void rfInstanceRef.current?.zoomOut()}
+                        className="rounded-full p-1 text-[#78716C] hover:bg-white hover:text-[#292524]"
+                      >
+                        <ZoomOut className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Zoom in"
+                        aria-label="Zoom in"
+                        onClick={() => void rfInstanceRef.current?.zoomIn()}
+                        className="rounded-full p-1 text-[#78716C] hover:bg-white hover:text-[#292524]"
+                      >
+                        <ZoomIn className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Fit graph to view"
+                        aria-label="Fit graph to view"
+                        onClick={() =>
+                          void rfInstanceRef.current?.fitView({ padding: 0.24 })
+                        }
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[#78716C] hover:bg-white hover:text-[#292524]"
+                      >
+                        <Maximize2 className="h-3 w-3" />
+                        <span>Fit</span>
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
 
@@ -741,6 +783,10 @@ export function LineageMatrixView({
                     edgeTypes={edgeTypes}
                     fitView
                     fitViewOptions={{ padding: 0.24 }}
+                    proOptions={{ hideAttribution: true }}
+                    onInit={(instance) => {
+                      rfInstanceRef.current = instance;
+                    }}
                     onNodeClick={(_, node) => {
                       setInspectedEdge(null);
                       setInspectedNode(node.data.rawNode);
@@ -751,11 +797,6 @@ export function LineageMatrixView({
                     }}
                   >
                     <Background color="#E7E5E4" gap={20} />
-                    <Controls />
-                    <MiniMap
-                      nodeColor={() => "#FFB7B2"}
-                      maskColor="rgba(253, 252, 248, 0.7)"
-                    />
                   </ReactFlow>
                 </div>
               )}
