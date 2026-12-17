@@ -1,0 +1,181 @@
+import type {
+  BundleSummary,
+  CaseArtifactRecord,
+  CaseDetail,
+  CaseSummary,
+  CoHeirCreateRequest,
+  CoHeirCreateResponse,
+  CoHeirDiscussionUpdate,
+  CureEventCreate,
+  CureEventRecord,
+  HealthResponse,
+  LegalHeirRecord,
+  TitleReadinessAssessment,
+} from "./types";
+
+const API_BASE = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL ?? "").replace(
+  /\/$/,
+  ""
+);
+
+export class ApiError extends Error {
+  status: number;
+  detail: string;
+
+  constructor(status: number, detail: string) {
+    super(detail);
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(`${API_BASE}${path}`, init);
+  if (!resp.ok) {
+    let detail = `Request failed (${resp.status})`;
+    try {
+      const parsed = (await resp.json()) as { detail?: string };
+      if (parsed.detail) {
+        detail = parsed.detail;
+      }
+    } catch {
+      const text = await resp.text();
+      if (text) detail = text;
+    }
+    throw new ApiError(resp.status, detail);
+  }
+  if (resp.status === 204) {
+    return undefined as T;
+  }
+  return (await resp.json()) as T;
+}
+
+export function resolvePreviewUrl(url?: string | null): string | null {
+  if (!url) return null;
+  if (url.startsWith("http://") || url.startsWith("https://")) return url;
+  return `${API_BASE}${url}`;
+}
+
+export function getHealth(): Promise<HealthResponse> {
+  return requestJson<HealthResponse>("/api/health");
+}
+
+export function listBundles(): Promise<BundleSummary[]> {
+  return requestJson<BundleSummary[]>("/api/bundles");
+}
+
+export function listCases(): Promise<CaseSummary[]> {
+  return requestJson<CaseSummary[]>("/api/cases");
+}
+
+export function getCase(caseId: string): Promise<CaseDetail> {
+  return requestJson<CaseDetail>(`/api/cases/${encodeURIComponent(caseId)}`);
+}
+
+export function deleteCase(caseId: string): Promise<void> {
+  return requestJson<void>(`/api/cases/${encodeURIComponent(caseId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function createBlindCaseFromBundle(
+  bundleId: string,
+  caseName?: string
+): Promise<CaseDetail> {
+  const qs = caseName ? `?case_name=${encodeURIComponent(caseName)}` : "";
+  return requestJson<CaseDetail>(
+    `/api/cases/from-bundle/${encodeURIComponent(bundleId)}${qs}`,
+    { method: "POST" }
+  );
+}
+
+export function runCasePipeline(
+  caseId: string,
+  options: { useCache?: boolean; forceReextract?: boolean } = {}
+): Promise<CaseDetail> {
+  const useCache = options.useCache ?? true;
+  const forceReextract = options.forceReextract ?? false;
+  return requestJson<CaseDetail>(
+    `/api/cases/${encodeURIComponent(caseId)}/run?use_cache=${useCache}&force_reextract=${forceReextract}`,
+    { method: "POST" }
+  );
+}
+
+export function uploadCaseDocuments(
+  files: File[],
+  caseName?: string
+): Promise<CaseDetail> {
+  const form = new FormData();
+  if (caseName && caseName.trim()) {
+    form.append("case_name", caseName.trim());
+  }
+  for (const file of files) {
+    form.append("files", file);
+  }
+  return requestJson<CaseDetail>("/api/cases/upload", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function addMissingCoHeir(
+  caseId: string,
+  payload: CoHeirCreateRequest
+): Promise<CoHeirCreateResponse> {
+  return requestJson<CoHeirCreateResponse>(
+    `/api/cases/${encodeURIComponent(caseId)}/co-heirs`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function updateCoHeir(
+  caseId: string,
+  heirId: string,
+  payload: CoHeirDiscussionUpdate
+): Promise<LegalHeirRecord> {
+  return requestJson<LegalHeirRecord>(
+    `/api/cases/${encodeURIComponent(caseId)}/co-heirs/${encodeURIComponent(heirId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function recordCureEvent(
+  caseId: string,
+  payload: CureEventCreate
+): Promise<CureEventRecord> {
+  return requestJson<CureEventRecord>(
+    `/api/cases/${encodeURIComponent(caseId)}/cures`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function getCaseReadiness(caseId: string): Promise<TitleReadinessAssessment> {
+  return requestJson<TitleReadinessAssessment>(
+    `/api/cases/${encodeURIComponent(caseId)}/readiness`
+  );
+}
+
+export function getCasePetition(
+  caseId: string,
+  petitionType: string
+): Promise<CaseArtifactRecord> {
+  return requestJson<CaseArtifactRecord>(
+    `/api/cases/${encodeURIComponent(caseId)}/petitions/${encodeURIComponent(petitionType)}`
+  );
+}
+
+export function getPetitionDownloadUrl(caseId: string, petitionType: string): string {
+  return `${API_BASE}/api/cases/${encodeURIComponent(caseId)}/petitions/${encodeURIComponent(petitionType)}?download=true`;
+}

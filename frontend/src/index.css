@@ -1,0 +1,93 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@layer base {
+  :root {
+    --canvas: #fdfcf8;
+    --surface: #ffffff;
+    --muted-surface: #f6f4ee;
+    --ink: #292524;
+    --muted-ink: #78716c;
+    --border-hairline: #e7e5e4;
+    --coral: #ffb7b2;
+    --sage-bg: #e8efe8;
+    --sage-ink: #1f5132;
+    --lavender-bg: #efedf4;
+    --lavender-ink: #433878;
+  }
+
+  html,
+  body {
+    background-color: #fdfcf8;
+    color: #292524;
+    font-family: "Outfit", "Noto Sans Tamil", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+}
+
+.font-display {
+  font-family: "Outfit", "Noto Sans Tamil", sans-serif;
+}
+
+.font-tamil {
+  font-family: "Noto Sans Tamil", "Outfit", sans-serif;
+  line-height: 1.7;
+}
+
+.font-hand {
+  font-family: "Reenie Beanie", cursive;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.shadow-soft {
+  box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.05);
+}
+
+.shadow-nav {
+  box-shadow: 0 8px 30px -4px rgba(0, 0, 0, 0.07);
+}
+
+@keyframes floatSlow {
+  0%,
+  100% {
+    transform: translateY(-8px);
+  }
+  50% {
+    transform: translateY(10px);
+  }
+}
+
+.animate-float-slow {
+  animation: floatSlow 6s ease-in-out infinite;
+}
+
+.animate-float-slow-reverse {
+  animation: floatSlow 6s ease-in-out infinite reverse;
+}
+
+/* Smooth 500ms accordion using CSS grid row collapse */
+.accordion-content {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 500ms ease-in-out;
+}
+
+.accordion-content[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.accordion-inner {
+  overflow: hidden;
+}
+
+/* Subtle horizontal scrollbar for case picker */
+.case-strip-scroll::-webkit-scrollbar {
+  height: 6px;
+}
+
+.case-strip-scroll::-webkit-scrollbar-thumb {
+  background-color: #d6d3d1;
+  border-radius: 9999px;
+}
