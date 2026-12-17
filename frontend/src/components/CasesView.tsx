@@ -68,7 +68,6 @@ export function CasesView({
   errorBanner,
 }: CasesViewProps) {
   const [openAccordion, setOpenAccordion] = useState<number | null>(0);
-  const firstBundleId = bundles[0]?.bundle_id;
 
   return (
     <div className="mx-auto max-w-6xl px-4 pb-20 pt-8 sm:px-6">
@@ -104,18 +103,8 @@ export function CasesView({
             <div className="mt-7 flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                disabled={!firstBundleId}
-                onClick={() => firstBundleId && onOpenBundle(firstBundleId)}
-                className="inline-flex items-center gap-2 rounded-full bg-[#FFB7B2] px-6 py-3 text-sm font-semibold text-[#292524] transition-transform duration-150 hover:scale-[1.02] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <span>Open Sample Case</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
-
-              <button
-                type="button"
                 onClick={onOpenUpload}
-                className="inline-flex items-center gap-2 rounded-full border border-[#E7E5E4] bg-white px-6 py-3 text-sm font-medium text-[#292524] transition-colors hover:bg-[#F6F4EE]"
+                className="inline-flex items-center gap-2 rounded-full bg-[#FFB7B2] px-6 py-3 text-sm font-semibold text-[#292524] transition-transform duration-150 hover:scale-[1.02]"
               >
                 <Upload className="h-4 w-4" />
                 <span>Upload Family Papers</span>

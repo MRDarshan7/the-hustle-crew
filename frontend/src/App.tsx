@@ -158,13 +158,13 @@ export default function App() {
     }
   };
 
-  const handleUploadCreated = async (caseId: string) => {
+  const handleUploadCreated = async (caseId: string, useCache: boolean = true) => {
     setErrorBanner(null);
     setIsRunningPipeline(true);
     setRunningCaseId(caseId);
     try {
       const analyzed = await runCasePipeline(caseId, {
-        useCache: false,
+        useCache,
         forceReextract: false,
       });
       setActiveCase(analyzed);
@@ -262,7 +262,9 @@ export default function App() {
       <UploadModal
         open={uploadModalOpen}
         onClose={() => setUploadModalOpen(false)}
-        onUploadCreated={(caseId) => void handleUploadCreated(caseId)}
+        onUploadCreated={(caseId, useCache) =>
+          void handleUploadCreated(caseId, useCache)
+        }
       />
     </div>
   );
