@@ -15,8 +15,9 @@ from .routers import security as security_router
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Initialize SQLite schema on startup."""
+    """Ensure upload directory and SQLite schema exist on startup."""
     settings = get_settings()
+    settings.resolved_uploads_dir.mkdir(parents=True, exist_ok=True)
     db.init_db(settings.resolved_database_path)
     yield
 
@@ -38,6 +39,7 @@ def create_app() -> FastAPI:
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.CORS_ORIGINS,
+        allow_origin_regex=settings.CORS_ORIGIN_REGEX or None,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

@@ -53,10 +53,12 @@ class Settings(BaseSettings):
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
+    CORS_ORIGIN_REGEX: str = ""
 
     DATABASE_PATH: Optional[str] = None
     DATABASE_URL: Optional[str] = None
     DATA_DIR: str = "data"
+    UPLOAD_DIR: Optional[str] = None
     UPLOADS_DIR: str = "backend/uploads"
     BUNDLES_DIR: Optional[str] = None
     RAW_REFERENCES_DIR: Optional[str] = None
@@ -92,17 +94,28 @@ class Settings(BaseSettings):
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def _parse_cors_origins(cls, value: Any) -> List[str]:
+        default_origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
         if value is None or value == "":
-            return ["http://localhost:5173", "http://127.0.0.1:5173"]
+            return default_origins
         if isinstance(value, list):
-            return [str(v).strip() for v in value if str(v).strip()]
+            cleaned = [str(v).strip().rstrip("/") for v in value if str(v).strip().rstrip("/")]
+            return cleaned or default_origins
         if isinstance(value, str):
             trimmed = value.strip()
+            if not trimmed:
+                return default_origins
             if trimmed.startswith("["):
                 parsed = json.loads(trimmed)
-                return [str(v).strip() for v in parsed if str(v).strip()]
-            return _parse_csv_items(trimmed)
-        return ["http://localhost:5173", "http://127.0.0.1:5173"]
+                cleaned = [str(v).strip().rstrip("/") for v in parsed if str(v).strip().rstrip("/")]
+                return cleaned or default_origins
+            cleaned = [item.rstrip("/") for item in _parse_csv_items(trimmed) if item.rstrip("/")]
+            return cleaned or default_origins
+        return default_origins
+
+    @field_validator("CORS_ORIGIN_REGEX", mode="before")
+    @classmethod
+    def _parse_cors_origin_regex(cls, value: Any) -> str:
+        return str(value).strip() if value is not None else ""
 
     @field_validator("GEMINI_FLASH_MODEL", mode="before")
     @classmethod
@@ -153,14 +166,17 @@ class Settings(BaseSettings):
 
     @property
     def resolved_database_path(self) -> Path:
-        raw = self.DATABASE_PATH
+        raw = self.DATABASE_PATH.strip() if self.DATABASE_PATH else None
         if not raw and self.DATABASE_URL:
-            raw = self.DATABASE_URL.removeprefix("sqlite:///")
-        return self._resolve_path(raw or "backend/landtitle.db")
+            raw = self.DATABASE_URL.removeprefix("sqlite:///").strip()
+        return self._resolve_path(raw or "backend/landtitle_ai.db")
 
     @property
     def resolved_uploads_dir(self) -> Path:
-        return self._resolve_path(self.UPLOADS_DIR)
+        raw = (self.UPLOAD_DIR.strip() if self.UPLOAD_DIR else None) or (
+            self.UPLOADS_DIR.strip() if self.UPLOADS_DIR else None
+        )
+        return self._resolve_path(raw or "backend/uploads")
 
     @property
     def resolved_bundles_dir(self) -> Path:

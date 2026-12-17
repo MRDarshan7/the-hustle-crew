@@ -1,0 +1,42 @@
+# Render Blueprint for Landtitle AI FastAPI Backend
+#
+# Important Operational Notes:
+# - Render Free tier uses an ephemeral filesystem and sleeps after ~15 minutes
+#   of idle time (uploaded .enc files and SQLite rows reset on restart/redeploy).
+# - If upgrading to a paid plan, attach a Persistent Disk mounted at /var/data
+#   and set DATABASE_PATH=/var/data/landtitle_ai.db and UPLOAD_DIR=/var/data/uploads.
+# - Keep LANDTITLE_MASTER_KEY unchanged once .enc files exist on persistent storage.
+
+services:
+  - type: web
+    name: landtitle-ai-api
+    runtime: python
+    plan: free
+    buildCommand: pip install --upgrade pip && pip install -r backend/requirements.txt
+    startCommand: uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips "*"
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.11"
+      - key: ENCRYPTION_ENABLED
+        value: "true"
+      - key: ENCRYPTION_KEY_VERSION
+        value: "v1"
+      - key: PQC_SIGNING_ENABLED
+        value: "true"
+      - key: OPENROUTER_ENABLED
+        value: "true"
+      - key: OPENROUTER_MODEL
+        value: "google/gemini-3-flash-preview"
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: LANDTITLE_MASTER_KEY
+        sync: false
+      - key: PQC_MLDSA_SEED_B64
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: GEMINI_API_KEYS
+        sync: false
+      - key: GROQ_API_KEYS
+        sync: false
