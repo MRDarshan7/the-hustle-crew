@@ -43,6 +43,15 @@ Copy-Item backend\.env.example backend\.env
 py -m uvicorn backend.app.main:app --reload --port 8000
 ```
 
+### Frontend Workbench (React + Vite + TypeScript)
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+Open `http://localhost:5173` (Vite proxies `/api` and `/static` to `http://127.0.0.1:8000`).
+
 ## API Docs & Key Endpoints
 
 Once running on port `8000`:
