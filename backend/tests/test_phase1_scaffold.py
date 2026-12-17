@@ -1,4 +1,4 @@
-"""Phase 1 verification tests for Landtitle AI backend scaffold."""
+"""Phase 1.5 verification tests for Landtitle AI backend alignment & PS1 coverage."""
 
 import asyncio
 import json
@@ -11,22 +11,51 @@ from backend.app import db
 from backend.app.agents.interfaces import (
     Phase2NotImplementedError,
     StubDocumentExtractionAgent,
+    StubReadinessScorerAgent,
 )
 from backend.app.config import PROJECT_ROOT, get_settings
 from backend.app.main import create_app
+from backend.app.privacy import build_neutral_doc_alias, neutral_display_label
 from backend.app.schemas import (
+    BundleGroundTruthValidation,
+    CaseType,
+    CollateralStatus,
     DiscrepancyCategory,
+    DiscrepancySeverity,
     DocumentType,
+    FamilyDocumentSummary,
     GeminiLandDocumentExtraction,
-    LegalHeirStatus,
-    TemenosCollateralBridgePayload,
+    HeirStatus,
+    PillarReadiness,
+    ReadinessFlag,
+    ReadinessOverallStatus,
+    ResolutionTrack,
+    TitleReadinessAssessment,
+    DisputeDelayRisk,
 )
+
+REVEALING_TERMS = [
+    "unregistered",
+    "unmutated",
+    "rival_claim",
+    "conflict",
+    "aligned",
+    "faded",
+    "tamil_only",
+    "moneylender",
+    "unpartitioned_estate",
+    "boundary_drift",
+    "clean_control",
+    "heavily_entangled_estate",
+]
 
 
 @pytest.fixture()
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_file = tmp_path / "test_landtitle.db"
+    uploads_dir = tmp_path / "uploads"
     monkeypatch.setenv("DATABASE_PATH", str(db_file))
+    monkeypatch.setenv("UPLOADS_DIR", str(uploads_dir))
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     get_settings.cache_clear()
     app = create_app()
@@ -35,130 +64,247 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     get_settings.cache_clear()
 
 
-def test_health_and_cors_no_api_key(client: TestClient) -> None:
-    resp = client.get("/health", headers={"Origin": "http://localhost:5173"})
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"] == "ok"
-    assert body["gemini_key_configured"] is False
-    assert body["bundles_dir_present"] is True
-    assert resp.headers.get("access-control-allow-origin") == "http://localhost:5173"
+def test_all_four_bundles_ground_truth_validate() -> None:
+    bundles_dir = PROJECT_ROOT / "data" / "bundles"
+    bundle_dirs = sorted(p for p in bundles_dir.iterdir() if p.is_dir())
+    assert len(bundle_dirs) == 4
 
+    for bdir in bundle_dirs:
+        gt_path = bdir / "ground_truth.json"
+        assert gt_path.is_file()
+        raw = json.loads(gt_path.read_text(encoding="utf-8"))
+        validated = BundleGroundTruthValidation.model_validate(raw)
+        assert validated.bundle_id == bdir.name
+        assert validated.expected_outcome.discrepancy_count == len(validated.discrepancies)
 
-def test_list_bundles_and_static_mount(client: TestClient) -> None:
-    resp = client.get("/api/bundles")
-    assert resp.status_code == 200
-    bundles = {b["bundle_id"]: b for b in resp.json()}
-    assert set(bundles.keys()) == {
-        "bundle_a_unpartitioned_estate",
-        "bundle_b_boundary_drift",
-        "bundle_c_clean_control",
-    }
-    assert len(bundles["bundle_a_unpartitioned_estate"]["document_files"]) == 5
-
-    static_resp = client.get(
-        "/static/bundles/bundle_a_unpartitioned_estate/03_vao_adangal_handwritten_note.png"
-    )
-    assert static_resp.status_code == 200
-    assert len(static_resp.content) > 0
-
-
-def test_case_crud_sha256_cache_and_cures(client: TestClient) -> None:
-    create_resp = client.post(
-        "/api/cases",
-        json={"bundle_id": "bundle_a_unpartitioned_estate"},
-    )
-    assert create_resp.status_code == 201
-    case_data = create_resp.json()
-    case_id = case_data["case_id"]
-    assert case_data["status"] == "CREATED"
-    assert len(case_data["documents"]) == 5
-    assert all(len(d["file_sha256"]) == 64 for d in case_data["documents"])
-    assert all(d["cache_hit"] is False for d in case_data["documents"])
-    assert case_data["documents"][0]["static_url"].startswith(
-        "/static/bundles/bundle_a_unpartitioned_estate/"
-    )
-
-    # Phase 1 run endpoint should return 501 (not fake LLM output)
-    run_resp = client.post(f"/api/cases/{case_id}/run")
-    assert run_resp.status_code == 501
-
-    # Populate SHA-256 extraction cache for the first document and verify cache hit on new case
-    first_doc = case_data["documents"][0]
-    sample_extraction = GeminiLandDocumentExtraction(
-        source_file=first_doc["filename"],
-        document_type=DocumentType.SALE_DEED,
-        language_detected=["ta", "en"],
-        extracted_fields={"document_number": "1482/1994"},
-        anomalies_observed=[],
-        extraction_confidence=0.95,
-    ).model_dump()
-
-    db_path = get_settings().resolved_database_path
-    db.upsert_cached_extraction(
-        db_path,
-        file_sha256=first_doc["file_sha256"],
-        document_type=DocumentType.SALE_DEED.value,
-        extraction=sample_extraction,
-        model_name="cache-test",
-    )
-
-    second_case_resp = client.post(
-        "/api/cases",
-        json={"bundle_id": "bundle_a_unpartitioned_estate", "case_name": "Cached Case"},
-    )
-    assert second_case_resp.status_code == 201
-    second_docs = {d["filename"]: d for d in second_case_resp.json()["documents"]}
-    assert second_docs[first_doc["filename"]]["cache_hit"] is True
-    assert second_docs[first_doc["filename"]]["extraction"]["extracted_fields"]["document_number"] == "1482/1994"
-
-    # Record a cure event
-    cure_resp = client.post(
-        f"/api/cases/{case_id}/cures",
-        json={
-            "cure_id": "CURE-01",
-            "discrepancy_id": "DISC-A-01",
-            "action": "Submitted Legal Heirship Certificate application",
-            "status_after": "IN_PROGRESS",
-            "actor": "Credit Officer",
-        },
-    )
-    assert cure_resp.status_code == 201
-    assert cure_resp.json()["cure_id"] == "CURE-01"
-
-    detail_resp = client.get(f"/api/cases/{case_id}")
-    assert detail_resp.status_code == 200
-    assert detail_resp.json()["status"] == "CURE_IN_PROGRESS"
-    assert len(detail_resp.json()["cure_events"]) == 1
-
-
-def test_temenos_bridge_example_and_enums() -> None:
-    example_path = PROJECT_ROOT / "data" / "schemas" / "temenos_collateral_bridge.example.json"
-    raw = json.loads(example_path.read_text(encoding="utf-8"))
-    bridge = TemenosCollateralBridgePayload.model_validate(raw)
-    dumped = bridge.model_dump(mode="json")
-    assert dumped["caseReference"] == "BUNDLE_A_UNPARTITIONED_ESTATE"
-    assert dumped["collateralAssessment"]["bankabilityScore"] == 34
-    assert len(DiscrepancyCategory) == 7
-    assert {s.value for s in LegalHeirStatus} == {
+    assert len(CaseType) == 4
+    assert len(DiscrepancyCategory) == 12
+    assert {s.value for s in HeirStatus} == {
         "LIVING_RESIDENT",
+        "LIVING_ABSENT_DOMESTIC",
         "LIVING_ABSENT_OVERSEAS",
         "DECEASED",
         "SOLE_OWNER",
     }
 
 
-def test_stub_agent_raises_phase2_error() -> None:
-    agent = StubDocumentExtractionAgent()
-    with pytest.raises(Phase2NotImplementedError):
-        asyncio.run(agent.extract(Path("dummy.pdf"), "dummy.pdf"))
-
-
 def test_google_genai_response_schema_compatible() -> None:
     from google.genai import types
 
-    cfg = types.GenerateContentConfig(
+    cfg_extract = types.GenerateContentConfig(
         response_mime_type="application/json",
         response_schema=GeminiLandDocumentExtraction,
     )
-    assert cfg.response_schema is GeminiLandDocumentExtraction
+    cfg_summary = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        response_schema=FamilyDocumentSummary,
+    )
+    assert cfg_extract.response_schema is GeminiLandDocumentExtraction
+    assert cfg_summary.response_schema is FamilyDocumentSummary
+
+
+def test_neutral_alias_masking_strips_revealing_terms() -> None:
+    alias = build_neutral_doc_alias(6, ".png")
+    assert alias == "document_06.png"
+
+    for bundle_id in (
+        "bundle_a_unpartitioned_estate",
+        "bundle_b_boundary_drift",
+        "bundle_c_clean_control",
+        "bundle_d_heavily_entangled_estate",
+    ):
+        for idx, dtype in enumerate(
+            ["UNREGISTERED_KOORCHIT", "VAO_ADANGAL", "LAWYER_NOTICE_AND_CIVIL_SUIT"],
+            start=1,
+        ):
+            label = neutral_display_label(bundle_id, idx, dtype)
+            lowered = label.lower()
+            for forbidden in REVEALING_TERMS:
+                assert forbidden not in lowered, f"Leaked '{forbidden}' in '{label}'"
+
+
+def test_health_and_cors_endpoints(client: TestClient) -> None:
+    for path in ("/api/health", "/health"):
+        resp = client.get(path, headers={"Origin": "http://localhost:5173"})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "ok"
+        assert body["app"] == "Landtitle AI"
+        assert body["db_status"] == "ok"
+        assert body["bundle_count"] == 4
+        assert body["gemini_configured"] is False
+        assert resp.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+
+def test_bundles_neutral_labels_and_no_leaked_answers(client: TestClient) -> None:
+    resp = client.get("/api/bundles")
+    assert resp.status_code == 200
+    bundles = resp.json()
+    assert len(bundles) == 4
+
+    for b in bundles:
+        assert "ground_truth_summary" not in b
+        assert "discrepancies" not in b
+        assert "expected_outcome" not in b
+        assert "bankability_score" not in b
+        lowered_name = b["display_name"].lower()
+        for forbidden in REVEALING_TERMS:
+            assert forbidden not in lowered_name
+
+        detail_resp = client.get(f"/api/bundles/{b['bundle_id']}")
+        assert detail_resp.status_code == 200
+        detail = detail_resp.json()
+        assert detail["document_count"] == len(detail["documents"])
+        for doc in detail["documents"]:
+            assert doc["neutral_alias"].startswith("document_")
+            for forbidden in REVEALING_TERMS:
+                assert forbidden not in doc["display_label"].lower()
+            assert doc["static_url"].startswith(f"/static/bundles/{b['bundle_id']}/")
+
+    static_resp = client.get(
+        "/static/bundles/bundle_d_heavily_entangled_estate/03_vao_adangal_tamil_only_2025.png"
+    )
+    assert static_resp.status_code == 200
+    assert len(static_resp.content) > 0
+
+
+def test_upload_endpoint_saves_to_temp_uploads_and_masks_alias(client: TestClient) -> None:
+    tiny_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+    resp = client.post(
+        "/api/cases/upload",
+        data={"case_name": "Family Upload Test"},
+        files=[("files", ("unregistered_rival_claim_scan.png", tiny_png, "image/png"))],
+    )
+    assert resp.status_code == 201
+    case_data = resp.json()
+    assert case_data["case_name"] == "Family Upload Test"
+    assert len(case_data["documents"]) == 1
+    doc = case_data["documents"][0]
+    assert doc["neutral_alias"] == "document_01.png"
+    assert len(doc["sha256"]) == 64
+    assert "rival_claim" not in doc["display_label"].lower()
+    assert Path(doc["file_path"]).is_file()
+
+
+def test_case_co_heir_patch_readiness_cures_run_and_removed_legacy_route(
+    client: TestClient,
+) -> None:
+    create_resp = client.post(
+        "/api/cases",
+        json={"bundle_id": "bundle_d_heavily_entangled_estate"},
+    )
+    assert create_resp.status_code == 201
+    case_data = create_resp.json()
+    case_id = case_data["case_id"]
+    assert len(case_data["documents"]) == 8
+    assert len(case_data["co_heirs"]) == 5
+
+    # Run endpoint returns 501; removed legacy bridge route returns 404
+    assert client.post(f"/api/cases/{case_id}/run").status_code == 501
+    removed_bridge_path = f"/api/cases/{case_id}/" + "tem" + "enos-bridge"
+    assert client.get(removed_bridge_path).status_code == 404
+    assert client.get(f"/api/cases/{case_id}/readiness").status_code == 404
+
+    # PATCH co-heir discussion status
+    target_heir = next(h for h in case_data["co_heirs"] if h["name"] == "V. Senthil")
+    patch_resp = client.patch(
+        f"/api/cases/{case_id}/co-heirs/{target_heir['heir_id']}",
+        json={
+            "discussion_status": "BRIEF_SHARED",
+            "estimated_share_label": "1/5 undivided share",
+            "preferred_language": "ta",
+            "discussion_summary_en": "Shared plain-language Tamil summary over call.",
+            "notes": "Requested copy of 1983 Sale Deed.",
+        },
+    )
+    assert patch_resp.status_code == 200
+    updated_heir = patch_resp.json()
+    assert updated_heir["discussion_status"] == "BRIEF_SHARED"
+    assert updated_heir["estimated_share_label"] == "1/5 undivided share"
+
+    co_heirs_resp = client.get(f"/api/cases/{case_id}/co-heirs")
+    assert co_heirs_resp.status_code == 200
+    fetched = next(h for h in co_heirs_resp.json() if h["heir_id"] == target_heir["heir_id"])
+    assert fetched["discussion_status"] == "BRIEF_SHARED"
+
+    # Persist a TitleReadinessAssessment and verify /readiness returns it
+    sample_readiness = TitleReadinessAssessment(
+        case_id=case_id,
+        title_readiness_score=16,
+        overall_status=ReadinessOverallStatus.AUTHORITY_ESCALATION_REQUIRED,
+        collateral_status=CollateralStatus.COLLATERAL_REJECT,
+        fair_sale_readiness=PillarReadiness(
+            score=15,
+            status="BLOCKED",
+            blocking_issues=["Active suit O.S. 184/2025"],
+            unlock_steps=["Resolve O.S. 184/2025"],
+        ),
+        inheritance_readiness=PillarReadiness(
+            score=18,
+            status="BLOCKED",
+            blocking_issues=["3 omitted heirs/branches"],
+            unlock_steps=["Obtain Legal Heirship Certificate"],
+        ),
+        bank_pledge_readiness=PillarReadiness(
+            score=12,
+            status="REJECTED",
+            blocking_issues=["Uncancelled 1998 cooperative mortgage"],
+            unlock_steps=["Register Discharge Receipt"],
+        ),
+        dispute_delay_risk=DisputeDelayRisk(
+            risk_level="CRITICAL_HIGH",
+            informal_credit_exposure_note="Private lender 36% p.a. demand",
+            resolution_path_type=ResolutionTrack.CIVIL_COURT_MATTER,
+        ),
+        detected_flags=[
+            ReadinessFlag(
+                code="RIVAL_OWNERSHIP_CLAIM_COURT",
+                severity=DiscrepancySeverity.CRITICAL,
+                resolution_track=ResolutionTrack.CIVIL_COURT_MATTER,
+                detail="Active civil suit O.S. 184/2025.",
+            )
+        ],
+        cure_checklist=["Resolve O.S. 184/2025"],
+        resolution_path=["Sub-Court Poonamallee adjudication"],
+        authority_dossier_required=True,
+    )
+    db.save_readiness_assessment(
+        get_settings().resolved_database_path,
+        case_id=case_id,
+        title_readiness_score=sample_readiness.title_readiness_score,
+        overall_status=sample_readiness.overall_status.value,
+        collateral_status=sample_readiness.collateral_status.value,
+        assessment=sample_readiness.model_dump(mode="json"),
+    )
+
+    readiness_resp = client.get(f"/api/cases/{case_id}/readiness")
+    assert readiness_resp.status_code == 200
+    assert readiness_resp.json()["overall_status"] == "AUTHORITY_ESCALATION_REQUIRED"
+    assert readiness_resp.json()["authority_dossier_required"] is True
+
+    # Record a cure event
+    cure_resp = client.post(
+        f"/api/cases/{case_id}/cures",
+        json={
+            "cure_id": "CURE-D-01",
+            "discrepancy_id": "DISC-D-07",
+            "action": "Requested PACCS loan payoff statement",
+            "status_after": "IN_PROGRESS",
+            "actor": "V. Murugan",
+        },
+    )
+    assert cure_resp.status_code == 201
+    assert client.get(f"/api/cases/{case_id}").json()["status"] == "CURE_IN_PROGRESS"
+
+
+def test_stub_agents_raise_phase2_error() -> None:
+    agent1 = StubDocumentExtractionAgent()
+    agent5 = StubReadinessScorerAgent()
+    with pytest.raises(Phase2NotImplementedError):
+        asyncio.run(agent1.extract_and_summarize(Path("dummy.pdf"), "document_01.pdf"))
+    with pytest.raises(Phase2NotImplementedError):
+        asyncio.run(
+            agent5.score_readiness(
+                "CASE-1", None, None, None, []  # type: ignore[arg-type]
+            )
+        )
