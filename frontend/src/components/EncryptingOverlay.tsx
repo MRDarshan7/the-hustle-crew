@@ -1,17 +1,19 @@
 import { AlertCircle, CheckCircle2, Lock, ShieldCheck } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import type { UploadProgressInfo } from "../api";
 import type { EncryptionSummary } from "../types";
 
 interface EncryptingOverlayProps {
   visible: boolean;
   fileCount: number;
+  uploadProgress: UploadProgressInfo | null;
   summary: EncryptionSummary | null;
   error: string | null;
   onComplete: () => void;
   onCloseError: () => void;
 }
 
-const ENCRYPT_STAGE_PACE_MS = 650;
+const COMPLETE_TRANSITION_MS = 120;
 
 const SECURITY_STEPS = [
   {
@@ -47,50 +49,69 @@ function formatBytes(bytes: number): string {
 export function EncryptingOverlay({
   visible,
   fileCount,
+  uploadProgress,
   summary,
   error,
   onComplete,
   onCloseError,
 }: EncryptingOverlayProps) {
-  const [activeStep, setActiveStep] = useState<number>(1);
+  const [, setDoneTick] = useState(false);
   const completedRef = useRef(false);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
 
   useEffect(() => {
-    if (!visible) {
-      setActiveStep(1);
+    if (!visible || !summary || error) {
       completedRef.current = false;
-      return;
-    }
-    if (!summary || error) {
-      setActiveStep(1);
-      completedRef.current = false;
+      setDoneTick(false);
       return;
     }
 
-    if (activeStep <= SECURITY_STEPS.length) {
-      const timer = window.setTimeout(() => {
-        setActiveStep((prev) => prev + 1);
-      }, ENCRYPT_STAGE_PACE_MS);
-      return () => window.clearTimeout(timer);
-    }
-
+    setDoneTick(true);
     if (!completedRef.current) {
       const finishTimer = window.setTimeout(() => {
         if (!completedRef.current) {
           completedRef.current = true;
           onCompleteRef.current();
         }
-      }, 220);
+      }, COMPLETE_TRANSITION_MS);
       return () => window.clearTimeout(finishTimer);
     }
     return undefined;
-  }, [visible, summary, error, activeStep]);
+  }, [visible, summary, error]);
 
   if (!visible) return null;
 
-  const isPhaseA = !summary && !error;
+  const isInFlight = !summary && !error;
+  const isUploadingBytes = isInFlight && uploadProgress?.phase === "uploading";
+  const pct = uploadProgress?.percent ?? 0;
+
+  const headerTitle = error
+    ? "Upload Validation Failed"
+    : !isInFlight
+    ? "Vault Sealed · Starting Analysis"
+    : isUploadingBytes
+    ? "Uploading documents..."
+    : "Sealing documents with AES-256-GCM...";
+
+  const headerSubtitle = error
+    ? "No unverified or unencrypted files were stored."
+    : !isInFlight
+    ? `${summary?.algorithm ?? "AES-256-GCM"} · AAD = ${
+        summary?.aad_binding ?? "case_id|doc_id"
+      }`
+    : isUploadingBytes
+    ? `${fileCount} ${fileCount === 1 ? "file" : "files"} · ${pct}%${
+        uploadProgress && uploadProgress.totalBytes > 0
+          ? ` (${formatBytes(uploadProgress.loadedBytes)} / ${formatBytes(
+              uploadProgress.totalBytes
+            )})`
+          : ""
+      }`
+    : `Magic-byte check & per-file AES-256-GCM envelope (${fileCount} ${
+        fileCount === 1 ? "file" : "files"
+      })`;
+
   const transitChip =
     summary?.transit_mode === "https"
       ? "Transit: HTTPS"
@@ -116,37 +137,42 @@ export function EncryptingOverlay({
               {error ? (
                 <AlertCircle className="h-5 w-5" />
               ) : (
-                <Lock className={`h-5 w-5 ${isPhaseA ? "animate-pulse" : ""}`} />
+                <Lock className={`h-5 w-5 ${isInFlight ? "animate-pulse" : ""}`} />
               )}
             </div>
             <div>
               <h2 className="text-lg font-semibold text-[#292524]">
-                {error
-                  ? "Upload Validation Failed"
-                  : isPhaseA
-                  ? "Validating & Encrypting Documents..."
-                  : "Vault Sealed · Preparing Pipeline"}
+                {headerTitle}
               </h2>
-              <p className="text-xs text-[#78716C]">
-                {error
-                  ? "No unverified or unencrypted files were stored."
-                  : isPhaseA
-                  ? `Magic-byte check · Preparing AES-256-GCM envelope (${fileCount} ${
-                      fileCount === 1 ? "file" : "files"
-                    })`
-                  : `${summary?.algorithm ?? "AES-256-GCM"} · AAD = ${
-                      summary?.aad_binding ?? "case_id|doc_id"
-                    }`}
+              <p className="text-xs text-[#78716C] tabular-nums">
+                {headerSubtitle}
               </p>
             </div>
           </div>
 
-          {summary && !error && (
+          {summary && !error ? (
             <span className="shrink-0 rounded-full border border-[#C6DEC6] bg-[#E8EFE8] px-3 py-1 text-[11px] font-semibold text-[#166534] tabular-nums">
               {summary.total_encrypt_ms.toFixed(1)} ms
             </span>
-          )}
+          ) : isUploadingBytes ? (
+            <span className="shrink-0 rounded-full border border-[#E7E5E4] bg-white px-3 py-1 text-[11px] font-semibold text-[#292524] tabular-nums">
+              {pct}%
+            </span>
+          ) : null}
         </div>
+
+        {isInFlight && (
+          <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-[#F6F4EE]">
+            {isUploadingBytes ? (
+              <div
+                className="h-full rounded-full bg-[#FFB7B2] transition-all duration-150"
+                style={{ width: `${Math.max(4, pct)}%` }}
+              />
+            ) : (
+              <div className="animate-wake-bar h-full w-2/5 rounded-full bg-[#FFB7B2]" />
+            )}
+          </div>
+        )}
 
         {error ? (
           <div className="mt-5 space-y-4">
@@ -170,10 +196,11 @@ export function EncryptingOverlay({
           <>
             <div className="mt-5 space-y-2.5">
               {SECURITY_STEPS.map((step) => {
-                const isDone = summary ? activeStep > step.id : false;
-                const isRunning = summary
-                  ? activeStep === step.id
-                  : step.id === 1;
+                const isDone = Boolean(summary);
+                const isRunning =
+                  isInFlight &&
+                  ((isUploadingBytes && step.id === 1) ||
+                    (!isUploadingBytes && step.id >= 1 && step.id <= 3));
 
                 let subtitle: string = step.subtitle;
                 if (step.id === 3 && summary) {
@@ -188,10 +215,10 @@ export function EncryptingOverlay({
                   <div
                     key={step.id}
                     className={`flex items-start justify-between gap-3 rounded-2xl border px-4 py-2.5 transition-colors ${
-                      isRunning
-                        ? "border-[#FFB7B2] bg-[#FFE4E1]/40"
-                        : isDone
+                      isDone
                         ? "border-[#C6DEC6] bg-[#E8EFE8]/60"
+                        : isRunning
+                        ? "border-[#FFB7B2] bg-[#FFE4E1]/40"
                         : "border-[#E7E5E4] bg-white"
                     }`}
                   >

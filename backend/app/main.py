@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from . import db
+from .cache_seed import seed_demo_cache_if_needed
 from .config import get_settings
 from .routers import cases as cases_router
 from .routers import security as security_router
@@ -15,10 +16,12 @@ from .routers import security as security_router
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Ensure upload directory and SQLite schema exist on startup."""
+    """Ensure upload directory, SQLite schema, and optional demo cache seed on startup."""
     settings = get_settings()
     settings.resolved_uploads_dir.mkdir(parents=True, exist_ok=True)
-    db.init_db(settings.resolved_database_path)
+    db_path = settings.resolved_database_path
+    db.init_db(db_path)
+    seed_demo_cache_if_needed(db_path, settings)
     yield
 
 
@@ -43,6 +46,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Server-Timing"],
     )
 
     bundles_dir = settings.resolved_bundles_dir
