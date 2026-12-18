@@ -123,20 +123,86 @@ export function runCasePipeline(
   );
 }
 
+export interface UploadProgressInfo {
+  phase: "uploading" | "sealing";
+  percent: number;
+  loadedBytes: number;
+  totalBytes: number;
+}
+
 export function uploadCaseDocuments(
   files: File[],
-  caseName?: string
+  caseName?: string,
+  onProgress?: (info: UploadProgressInfo) => void
 ): Promise<CaseDetail> {
   const form = new FormData();
   if (caseName && caseName.trim()) {
     form.append("case_name", caseName.trim());
   }
+  const totalBytesFallback = files.reduce((acc, f) => acc + f.size, 0);
   for (const file of files) {
     form.append("files", file);
   }
-  return requestJson<CaseDetail>("/api/cases/upload", {
-    method: "POST",
-    body: form,
+
+  return new Promise<CaseDetail>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_BASE_URL}/api/cases/upload`);
+
+    xhr.upload.onprogress = (ev) => {
+      const total = ev.lengthComputable && ev.total > 0 ? ev.total : totalBytesFallback;
+      const loaded = Math.min(ev.loaded, total || ev.loaded);
+      const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+      onProgress?.({
+        phase: percent >= 100 ? "sealing" : "uploading",
+        percent,
+        loadedBytes: loaded,
+        totalBytes: total,
+      });
+    };
+
+    xhr.upload.onload = () => {
+      onProgress?.({
+        phase: "sealing",
+        percent: 100,
+        loadedBytes: totalBytesFallback,
+        totalBytes: totalBytesFallback,
+      });
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText) as CaseDetail);
+        } catch {
+          reject(new ApiError(xhr.status, "Invalid JSON returned from upload endpoint."));
+        }
+        return;
+      }
+      let detail = `Upload failed (${xhr.status})`;
+      try {
+        const parsed = JSON.parse(xhr.responseText) as { detail?: string };
+        if (parsed.detail) detail = parsed.detail;
+      } catch {
+        if (xhr.responseText) detail = xhr.responseText;
+      }
+      reject(new ApiError(xhr.status, detail));
+    };
+
+    xhr.onerror = () => {
+      reject(new Error("Network error while uploading documents."));
+    };
+
+    xhr.onabort = () => {
+      reject(new Error("Document upload was aborted."));
+    };
+
+    onProgress?.({
+      phase: "uploading",
+      percent: 0,
+      loadedBytes: 0,
+      totalBytes: totalBytesFallback,
+    });
+    xhr.send(form);
   });
 }
 

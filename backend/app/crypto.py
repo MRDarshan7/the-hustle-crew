@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from functools import lru_cache
 import hashlib
 import os
 from dataclasses import dataclass
@@ -124,12 +125,27 @@ def validate_document_magic_bytes(raw_bytes: bytes, suffix: str) -> Tuple[str, s
     raise DocumentValidationError(f"Unsupported document extension '{suffix}'.")
 
 
+@lru_cache(maxsize=8)
+def _cached_aesgcm_for_kek(kek_hash: str, kek: bytes) -> AESGCM:
+    del kek_hash
+    return AESGCM(kek)
+
+
+def get_cached_kek_cipher(master_key_b64: Optional[str]) -> Tuple[bytes, AESGCM]:
+    """Decode KEK once and return a cached (kek_bytes, AESGCM) pair."""
+    kek = load_kek(master_key_b64)
+    kek_hash = hashlib.sha256(kek).hexdigest()
+    return kek, _cached_aesgcm_for_kek(kek_hash, kek)
+
+
 def encrypt_document(
     raw_bytes: bytes,
     kek: bytes,
     case_id: str,
     doc_id: str,
     key_version: str = "v1",
+    *,
+    kek_cipher: Optional[AESGCM] = None,
 ) -> EncryptedBlob:
     """Encrypt raw bytes using a fresh per-file 256-bit DEK wrapped by the KEK under case_id|doc_id AAD."""
     if len(kek) != 32:
@@ -141,7 +157,8 @@ def encrypt_document(
     wrap_nonce = os.urandom(12)
 
     ciphertext = AESGCM(dek).encrypt(nonce, raw_bytes, aad)
-    wrapped_dek = AESGCM(kek).encrypt(wrap_nonce, dek, aad)
+    wrapper = kek_cipher if kek_cipher is not None else AESGCM(kek)
+    wrapped_dek = wrapper.encrypt(wrap_nonce, dek, aad)
 
     return EncryptedBlob(
         ciphertext=ciphertext,

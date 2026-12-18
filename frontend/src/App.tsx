@@ -6,6 +6,7 @@ import {
   listCases,
   runCasePipeline,
   uploadCaseDocuments,
+  type UploadProgressInfo,
 } from "./api";
 import { CasesView } from "./components/CasesView";
 import { BackendWakeGate } from "./components/BackendWakeGate";
@@ -54,6 +55,7 @@ export default function App() {
   const [encryptState, setEncryptState] = useState<{
     visible: boolean;
     fileCount: number;
+    uploadProgress: UploadProgressInfo | null;
     summary: EncryptionSummary | null;
     error: string | null;
     caseId: string | null;
@@ -61,6 +63,7 @@ export default function App() {
   }>({
     visible: false,
     fileCount: 0,
+    uploadProgress: null,
     summary: null,
     error: null,
     caseId: null,
@@ -178,13 +181,23 @@ export default function App() {
     setEncryptState({
       visible: true,
       fileCount: files.length,
+      uploadProgress: {
+        phase: "uploading",
+        percent: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+      },
       summary: null,
       error: null,
       caseId: null,
       useCache,
     });
     try {
-      const created = await uploadCaseDocuments(files, caseName);
+      const created = await uploadCaseDocuments(files, caseName, (progress) => {
+        setEncryptState((prev) =>
+          prev.visible ? { ...prev, uploadProgress: progress } : prev
+        );
+      });
       const summary: EncryptionSummary = created.encryption_summary ?? {
         enabled: true,
         algorithm: "AES-256-GCM (Envelope DEK/KEK)",
@@ -201,6 +214,12 @@ export default function App() {
       setEncryptState({
         visible: true,
         fileCount: files.length,
+        uploadProgress: {
+          phase: "sealing",
+          percent: 100,
+          loadedBytes: summary.plaintext_bytes_total,
+          totalBytes: summary.plaintext_bytes_total,
+        },
         summary,
         error: null,
         caseId: created.case_id,
@@ -230,6 +249,7 @@ export default function App() {
     setEncryptState({
       visible: false,
       fileCount: 0,
+      uploadProgress: null,
       summary: null,
       error: null,
       caseId: null,
@@ -244,6 +264,7 @@ export default function App() {
     setEncryptState({
       visible: false,
       fileCount: 0,
+      uploadProgress: null,
       summary: null,
       error: null,
       caseId: null,
@@ -317,6 +338,7 @@ export default function App() {
       <EncryptingOverlay
         visible={encryptState.visible}
         fileCount={encryptState.fileCount}
+        uploadProgress={encryptState.uploadProgress}
         summary={encryptState.summary}
         error={encryptState.error}
         onComplete={handleEncryptComplete}

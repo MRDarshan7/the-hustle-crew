@@ -20,6 +20,7 @@ from ..crypto import (
     EnvelopeCryptoError,
     compute_nonce_fingerprint,
     encrypt_document,
+    get_cached_kek_cipher,
     read_case_document_bytes,
     validate_document_magic_bytes,
 )
@@ -385,45 +386,41 @@ def create_case(
 @router.post("/cases/upload", response_model=CaseDetail, status_code=status.HTTP_201_CREATED)
 async def upload_case_documents(
     request: Request,
+    response: Response,
     files: List[UploadFile] = File(...),
     case_name: Optional[str] = Form(default=None),
     settings: Settings = Depends(get_settings),
 ) -> CaseDetail:
-    """Validate magic bytes, hash raw content in RAM, and envelope-encrypt uploads to .enc blobs."""
+    """Validate magic bytes, hash raw content once in RAM, and batch envelope encryption + SQLite."""
     if not files:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="At least one PDF or image file must be uploaded.",
         )
 
-    valid_uploads: List[tuple[str, str, str, bytes]] = []
+    t_read_start = time.perf_counter()
+    raw_items: List[tuple[str, str, bytes]] = []
     for idx, upload in enumerate(files, start=1):
-        # Strip any browser directory / webkitRelativePath prefix cleanly
         raw_filename = (upload.filename or f"upload_{idx}.bin").replace("\\", "/")
         orig_name = Path(raw_filename).name or f"upload_{idx}.bin"
         suffix = Path(orig_name).suffix.lower()
         content = await upload.read()
         if suffix not in SUPPORTED_ARTIFACT_SUFFIXES:
             continue
-        try:
-            canonical_ext, mime_type = validate_document_magic_bytes(content, suffix)
-        except DocumentValidationError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Rejected '{orig_name}': {exc}",
-            ) from exc
-        valid_uploads.append((orig_name, canonical_ext, mime_type, content))
+        raw_items.append((orig_name, suffix, content))
+    read_ms = round((time.perf_counter() - t_read_start) * 1000, 2)
 
-    if not valid_uploads:
+    if not raw_items:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No supported document files found. Allowed formats: PDF, PNG, JPG, WEBP, TIF.",
         )
 
     kek: Optional[bytes] = None
+    kek_cipher = None
     if settings.ENCRYPTION_ENABLED:
         try:
-            kek = settings.resolve_master_key_bytes()
+            kek, kek_cipher = get_cached_kek_cipher(settings.LANDTITLE_MASTER_KEY)
         except EnvelopeCryptoError as exc:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -439,138 +436,266 @@ async def upload_case_documents(
         else "local-dev-http"
     )
 
-    db_path = settings.resolved_database_path
-    case_id = f"CASE-{uuid4().hex[:10].upper()}"
-    upload_dir = settings.resolved_uploads_dir / case_id
-    upload_dir.mkdir(parents=True, exist_ok=True)
+    def _process_and_persist_sync() -> tuple[CaseDetail, str]:
+        t_hash_start = time.perf_counter()
+        validated: List[tuple[str, str, str, bytes, str]] = []
+        for orig_name, suffix, content in raw_items:
+            try:
+                canonical_ext, mime_type = validate_document_magic_bytes(content, suffix)
+            except DocumentValidationError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Rejected '{orig_name}': {exc}",
+                ) from exc
+            sha256 = hashlib.sha256(content).hexdigest()
+            validated.append((orig_name, canonical_ext, mime_type, content, sha256))
+        hash_ms = round((time.perf_counter() - t_hash_start) * 1000, 2)
 
-    resolved_name = case_name or f"Uploaded Land Record Case ({case_id})"
-    case_row = db.create_case(
-        db_path,
-        case_id=case_id,
-        case_name=resolved_name,
-        status=CaseStatus.CREATED.value,
-    )
+        db_path = settings.resolved_database_path
+        case_id = f"CASE-{uuid4().hex[:10].upper()}"
+        upload_dir = settings.resolved_uploads_dir / case_id
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        resolved_name = case_name or f"Uploaded Land Record Case ({case_id})"
+        now = db.utc_now_iso()
 
-    t_enc_total_start = time.perf_counter()
-    encrypted_entries: List[EncryptedFileEntry] = []
-    plaintext_total = 0
-    ciphertext_total = 0
+        t_enc_acc = 0.0
+        t_db_start = time.perf_counter()
+        encrypted_entries: List[EncryptedFileEntry] = []
+        doc_records: List[CaseDocumentRecord] = []
+        plaintext_total = 0
+        ciphertext_total = 0
 
-    for idx, (orig_name, suffix, mime_type, content) in enumerate(valid_uploads, start=1):
-        neutral_alias = build_neutral_doc_alias(idx, suffix)
-        sha256 = hashlib.sha256(content).hexdigest()
-        doc_type = _infer_document_type(orig_name)
-        silo = _infer_silo(doc_type)
-        label = neutral_display_label(None, idx, doc_type)
-        plaintext_total += len(content)
+        with db.get_connection(db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO cases (
+                    case_id, bundle_id, case_name, case_type, status,
+                    jurisdiction_json, financial_context_json, canonical_property_json,
+                    language_detected_json, created_at, updated_at
+                )
+                VALUES (?, NULL, ?, NULL, ?, NULL, NULL, NULL, ?, ?, ?)
+                """,
+                (case_id, resolved_name, CaseStatus.CREATED.value, "[]", now, now),
+            )
 
-        # Allocate document row first to obtain canonical doc_id for AAD = f"{case_id}|{doc_id}"
-        doc_row = db.upsert_case_document(
-            db_path,
-            case_id=case_id,
-            filename=orig_name,
-            neutral_alias=neutral_alias,
-            display_label=label,
-            silo=silo,
-            file_path=None,
-            sha256=sha256,
-            document_type=doc_type,
+            seen_filenames: set[str] = set()
+            for idx, (orig_name, suffix, mime_type, content, sha256) in enumerate(
+                validated, start=1
+            ):
+                neutral_alias = build_neutral_doc_alias(idx, suffix)
+                doc_type = _infer_document_type(orig_name)
+                silo = _infer_silo(doc_type)
+                label = neutral_display_label(None, idx, doc_type)
+                plaintext_total += len(content)
+
+                # Look up cached extraction inside the same open SQLite connection
+                cached_row = conn.execute(
+                    """
+                    SELECT * FROM extraction_cache
+                    WHERE sha256 = ? AND extractor_version = 'v2_ps1_bilingual'
+                    """,
+                    (sha256,),
+                ).fetchone()
+                ext_obj = db._json_loads(cached_row["extraction_json"]) if cached_row else None
+                sum_obj = db._json_loads(cached_row["family_summary_json"]) if cached_row else None
+                cache_hit = bool(cached_row is not None and ext_obj is not None)
+                if cache_hit and cached_row is not None:
+                    doc_type = doc_type or cached_row["document_type"]
+                    silo = silo or cached_row["silo"]
+
+                # Ensure distinct filename key within the case batch
+                unique_filename = orig_name
+                if unique_filename in seen_filenames:
+                    stem = Path(orig_name).stem
+                    unique_filename = f"{stem}_{idx}{suffix}"
+                seen_filenames.add(unique_filename)
+
+                cur = conn.execute(
+                    """
+                    INSERT INTO case_documents (
+                        case_id, filename, neutral_alias, display_label, silo,
+                        file_path, sha256, document_type, extraction_json,
+                        family_summary_json, cache_hit, is_encrypted, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 0, ?)
+                    """,
+                    (
+                        case_id,
+                        unique_filename,
+                        neutral_alias,
+                        label,
+                        silo,
+                        sha256,
+                        doc_type,
+                        db._json_dumps(ext_obj),
+                        db._json_dumps(sum_obj),
+                        1 if cache_hit else 0,
+                        now,
+                    ),
+                )
+                doc_id_int = int(cur.lastrowid)
+                doc_id_str = str(doc_id_int)
+
+                t_file_start = time.perf_counter()
+                if settings.ENCRYPTION_ENABLED and kek is not None:
+                    blob = encrypt_document(
+                        content,
+                        kek,
+                        case_id=case_id,
+                        doc_id=doc_id_str,
+                        key_version=settings.ENCRYPTION_KEY_VERSION,
+                        kek_cipher=kek_cipher,
+                    )
+                    target_path = upload_dir / f"{neutral_alias}.enc"
+                    target_path.write_bytes(blob.ciphertext)
+                    cipher_size = len(blob.ciphertext)
+                    ciphertext_total += cipher_size
+                    file_elapsed = time.perf_counter() - t_file_start
+                    t_enc_acc += file_elapsed
+                    file_ms = round(file_elapsed * 1000, 2)
+
+                    conn.execute(
+                        """
+                        UPDATE case_documents
+                        SET file_path = ?, is_encrypted = 1, enc_nonce_b64 = ?,
+                            wrapped_dek_b64 = ?, wrap_nonce_b64 = ?, enc_key_version = ?,
+                            enc_aad = ?, cipher_size_bytes = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            str(target_path),
+                            blob.nonce_b64,
+                            blob.wrapped_dek_b64,
+                            blob.wrap_nonce_b64,
+                            blob.key_version,
+                            blob.aad,
+                            cipher_size,
+                            doc_id_int,
+                        ),
+                    )
+                    encrypted_entries.append(
+                        EncryptedFileEntry(
+                            neutral_alias=neutral_alias,
+                            mime_type=mime_type,
+                            size_bytes=len(content),
+                            cipher_size_bytes=cipher_size,
+                            nonce_fingerprint=blob.nonce_fingerprint,
+                            key_version=blob.key_version,
+                            encrypt_ms=file_ms,
+                        )
+                    )
+                    is_enc_flag = True
+                    enc_ver: Optional[str] = blob.key_version
+                else:
+                    target_path = upload_dir / neutral_alias
+                    target_path.write_bytes(content)
+                    cipher_size = len(content)
+                    ciphertext_total += cipher_size
+                    file_elapsed = time.perf_counter() - t_file_start
+                    t_enc_acc += file_elapsed
+                    file_ms = round(file_elapsed * 1000, 2)
+
+                    conn.execute(
+                        """
+                        UPDATE case_documents
+                        SET file_path = ?, is_encrypted = 0, cipher_size_bytes = ?
+                        WHERE id = ?
+                        """,
+                        (str(target_path), cipher_size, doc_id_int),
+                    )
+                    encrypted_entries.append(
+                        EncryptedFileEntry(
+                            neutral_alias=neutral_alias,
+                            mime_type=mime_type,
+                            size_bytes=len(content),
+                            cipher_size_bytes=cipher_size,
+                            nonce_fingerprint="plaintext",
+                            key_version="none",
+                            encrypt_ms=file_ms,
+                        )
+                    )
+                    is_enc_flag = False
+                    enc_ver = None
+
+                doc_records.append(
+                    CaseDocumentRecord(
+                        id=doc_id_int,
+                        case_id=case_id,
+                        filename=unique_filename,
+                        neutral_alias=neutral_alias,
+                        display_label=label,
+                        silo=SiloType(silo) if silo else None,
+                        file_path=str(target_path),
+                        static_url=f"/api/cases/{case_id}/documents/{doc_id_int}/file",
+                        sha256=sha256,
+                        document_type=doc_type,
+                        extraction=ext_obj,
+                        family_summary=sum_obj,
+                        cache_hit=cache_hit,
+                        is_encrypted=is_enc_flag,
+                        enc_key_version=enc_ver,
+                        cipher_size_bytes=cipher_size,
+                        created_at=now,
+                    )
+                )
+
+        db_total_ms = round(max(0.0, (time.perf_counter() - t_db_start) - t_enc_acc) * 1000, 2)
+        total_encrypt_ms = round(t_enc_acc * 1000, 2)
+
+        encryption_summary = EncryptionSummary(
+            enabled=settings.ENCRYPTION_ENABLED,
+            algorithm=(
+                ENCRYPTION_ALGORITHM_DETAIL
+                if settings.ENCRYPTION_ENABLED
+                else "NONE (Plaintext)"
+            ),
+            key_version=(
+                settings.ENCRYPTION_KEY_VERSION
+                if settings.ENCRYPTION_ENABLED
+                else "none"
+            ),
+            aad_binding="case_id|doc_id",
+            transit_mode=transit_mode,
+            pqc_tls_proxy="X25519MLKEM768 (edge proxy config ready)",
+            pqc_signing_ready=settings.pqc_signing_ready,
+            total_encrypt_ms=total_encrypt_ms,
+            plaintext_bytes_total=plaintext_total,
+            ciphertext_bytes_total=ciphertext_total,
+            files=encrypted_entries,
         )
-        doc_id = str(doc_row["id"])
 
-        t_file_start = time.perf_counter()
-        if settings.ENCRYPTION_ENABLED and kek is not None:
-            blob = encrypt_document(
-                content,
-                kek,
-                case_id=case_id,
-                doc_id=doc_id,
-                key_version=settings.ENCRYPTION_KEY_VERSION,
-            )
-            target_path = upload_dir / f"{neutral_alias}.enc"
-            target_path.write_bytes(blob.ciphertext)
-            cipher_size = len(blob.ciphertext)
-            ciphertext_total += cipher_size
-            file_ms = round((time.perf_counter() - t_file_start) * 1000, 2)
+        detail = CaseDetail(
+            case_id=case_id,
+            bundle_id=None,
+            case_name=resolved_name,
+            case_type=None,
+            status=CaseStatus.CREATED,
+            current_stage="IDLE",
+            stage_progress=[],
+            run_mode=None,
+            error_message=None,
+            jurisdiction=None,
+            financial_context=None,
+            canonical_property=None,
+            language_detected=[],
+            documents=doc_records,
+            co_heirs=[],
+            latest_audit=None,
+            latest_readiness=None,
+            cure_events=[],
+            encryption_summary=encryption_summary,
+            created_at=now,
+            updated_at=now,
+        )
+        server_timing = (
+            f"read;dur={read_ms}, hash;dur={hash_ms}, "
+            f"encrypt;dur={total_encrypt_ms}, db;dur={db_total_ms}"
+        )
+        return detail, server_timing
 
-            db.upsert_case_document(
-                db_path,
-                case_id=case_id,
-                filename=orig_name,
-                neutral_alias=neutral_alias,
-                display_label=label,
-                silo=silo,
-                file_path=str(target_path),
-                sha256=sha256,
-                document_type=doc_type,
-                is_encrypted=True,
-                enc_nonce_b64=blob.nonce_b64,
-                wrapped_dek_b64=blob.wrapped_dek_b64,
-                wrap_nonce_b64=blob.wrap_nonce_b64,
-                enc_key_version=blob.key_version,
-                enc_aad=blob.aad,
-                cipher_size_bytes=cipher_size,
-            )
-            encrypted_entries.append(
-                EncryptedFileEntry(
-                    neutral_alias=neutral_alias,
-                    mime_type=mime_type,
-                    size_bytes=len(content),
-                    cipher_size_bytes=cipher_size,
-                    nonce_fingerprint=blob.nonce_fingerprint,
-                    key_version=blob.key_version,
-                    encrypt_ms=file_ms,
-                )
-            )
-        else:
-            target_path = upload_dir / neutral_alias
-            target_path.write_bytes(content)
-            ciphertext_total += len(content)
-            file_ms = round((time.perf_counter() - t_file_start) * 1000, 2)
-
-            db.upsert_case_document(
-                db_path,
-                case_id=case_id,
-                filename=orig_name,
-                neutral_alias=neutral_alias,
-                display_label=label,
-                silo=silo,
-                file_path=str(target_path),
-                sha256=sha256,
-                document_type=doc_type,
-                is_encrypted=False,
-                cipher_size_bytes=len(content),
-            )
-            encrypted_entries.append(
-                EncryptedFileEntry(
-                    neutral_alias=neutral_alias,
-                    mime_type=mime_type,
-                    size_bytes=len(content),
-                    cipher_size_bytes=len(content),
-                    nonce_fingerprint="plaintext",
-                    key_version="none",
-                    encrypt_ms=file_ms,
-                )
-            )
-
-    total_encrypt_ms = round((time.perf_counter() - t_enc_total_start) * 1000, 2)
-    encryption_summary = EncryptionSummary(
-        enabled=settings.ENCRYPTION_ENABLED,
-        algorithm=ENCRYPTION_ALGORITHM_DETAIL if settings.ENCRYPTION_ENABLED else "NONE (Plaintext)",
-        key_version=settings.ENCRYPTION_KEY_VERSION if settings.ENCRYPTION_ENABLED else "none",
-        aad_binding="case_id|doc_id",
-        transit_mode=transit_mode,
-        pqc_tls_proxy="X25519MLKEM768 (edge proxy config ready)",
-        pqc_signing_ready=settings.pqc_signing_ready,
-        total_encrypt_ms=total_encrypt_ms,
-        plaintext_bytes_total=plaintext_total,
-        ciphertext_bytes_total=ciphertext_total,
-        files=encrypted_entries,
-    )
-    return _hydrate_case_detail(
-        settings, case_row, encryption_summary=encryption_summary
-    )
+    detail, server_timing = await asyncio.to_thread(_process_and_persist_sync)
+    response.headers["Server-Timing"] = server_timing
+    return detail
 
 
 @router.get("/cases/{case_id}", response_model=CaseDetail)
