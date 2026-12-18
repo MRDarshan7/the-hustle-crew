@@ -11,6 +11,7 @@ from . import db
 from .cache_seed import seed_demo_cache_if_needed
 from .config import get_settings
 from .routers import cases as cases_router
+from .routers import integrations as integrations_router
 from .routers import security as security_router
 
 
@@ -33,9 +34,19 @@ def create_app() -> FastAPI:
         title=settings.APP_NAME,
         version=settings.APP_VERSION,
         description=(
-            "Phase 1.5 backend scaffold for Landtitle AI — Tamil Nadu Tangled Land Record "
-            "Unifier & 3-Pillar Title Readiness Assistant (Fair Sale, Proper Inheritance, Bank Pledge)."
+            "Landtitle AI — Tamil Nadu Tangled Land Record Unifier, "
+            "3-Pillar Title Readiness Assistant (Fair Sale, Proper Inheritance, Bank Pledge), "
+            "and versioned /api/v1 Partner Integration API."
         ),
+        docs_url="/docs" if settings.ENABLE_API_DOCS else None,
+        redoc_url="/redoc" if settings.ENABLE_API_DOCS else None,
+        openapi_url="/openapi.json" if settings.ENABLE_API_DOCS else None,
+        openapi_tags=[
+            {"name": "cases", "description": "Workbench bundles, cases, uploads, and cures"},
+            {"name": "security", "description": "ML-DSA-65 detached dossier signing and verification"},
+            {"name": "Integrations v1", "description": "Versioned external partner REST API (/api/v1/*)"},
+            {"name": "system", "description": "Service health checks"},
+        ],
         lifespan=lifespan,
     )
 
@@ -59,6 +70,7 @@ def create_app() -> FastAPI:
 
     application.include_router(cases_router.router)
     application.include_router(security_router.router)
+    application.include_router(integrations_router.router)
 
     def _health_payload() -> Dict[str, Any]:
         resolved_bundles = settings.resolved_bundles_dir

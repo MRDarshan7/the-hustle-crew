@@ -4,10 +4,11 @@ Supports multi-key comma-separated `GEMINI_API_KEYS` (with fallback to
 `GEMINI_API_KEY`) and `GROQ_API_KEYS`, plus model selection settings.
 """
 
+import hashlib
 import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Any, List, Optional
+from typing import Annotated, Any, List, Optional, Tuple
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -94,6 +95,13 @@ class Settings(BaseSettings):
     # Encrypted startup demo cache seed (no extra Render var needed)
     SEED_CACHE_ON_STARTUP: bool = True
 
+    # Versioned Partner Integration API (/api/v1/*)
+    EXTERNAL_API_KEYS: Optional[str] = None
+    ENABLE_API_DOCS: bool = True
+    INTEGRATION_RATE_LIMIT_POST_PER_MIN: int = 5
+    INTEGRATION_RATE_LIMIT_READ_PER_MIN: int = 30
+    INTEGRATION_MAX_UPLOAD_MB: int = 15
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def _parse_cors_origins(cls, value: Any) -> List[str]:
@@ -155,6 +163,7 @@ class Settings(BaseSettings):
         "ENCRYPTION_ENABLED",
         "PQC_SIGNING_ENABLED",
         "SEED_CACHE_ON_STARTUP",
+        "ENABLE_API_DOCS",
         mode="before",
     )
     @classmethod
@@ -250,6 +259,33 @@ class Settings(BaseSettings):
             return True
         except Exception:
             return False
+
+    @property
+    def parsed_external_api_keys(self) -> List[Tuple[str, str]]:
+        """Parse comma-separated `client_id:secret` pairs (deriving deterministic client_id if omitted)."""
+        if not self.EXTERNAL_API_KEYS:
+            return []
+        entries: List[Tuple[str, str]] = []
+        seen_secrets: set[str] = set()
+        for raw_item in self.EXTERNAL_API_KEYS.split(","):
+            item = raw_item.strip().strip('"').strip("'")
+            if not item:
+                continue
+            if ":" in item:
+                cid_part, sec_part = item.split(":", 1)
+                cid = cid_part.strip()
+                secret = sec_part.strip()
+                if not secret:
+                    continue
+                if not cid:
+                    cid = f"client-{hashlib.sha256(secret.encode('utf-8')).hexdigest()[:8]}"
+            else:
+                secret = item
+                cid = f"client-{hashlib.sha256(secret.encode('utf-8')).hexdigest()[:8]}"
+            if secret not in seen_secrets:
+                seen_secrets.add(secret)
+                entries.append((cid, secret))
+        return entries
 
     def resolve_master_key_bytes(self) -> bytes:
         from .crypto import load_kek

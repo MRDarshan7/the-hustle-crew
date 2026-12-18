@@ -58,6 +58,22 @@ def validate_seed_b64(seed_b64: Optional[str]) -> bytes:
     return raw
 
 
+def get_signing_public_key_info(seed_b64: Optional[str]) -> Dict[str, str]:
+    """Derive public ML-DSA-65 metadata and raw public key without exposing seed bytes."""
+    if not MLDSA_AVAILABLE or _mldsa is None:
+        raise PQCSignerError(
+            "ML-DSA-65 signing requires cryptography>=48 with mldsa support."
+        )
+    seed = validate_seed_b64(seed_b64)
+    public_bytes = _mldsa.MLDSA65PrivateKey.from_seed_bytes(seed).public_key().public_bytes_raw()
+    return {
+        "algorithm": MLDSA65_ALGORITHM,
+        "context": MLDSA65_CONTEXT_STR,
+        "key_id": hashlib.sha256(public_bytes).hexdigest()[:16],
+        "public_key_b64": base64.b64encode(public_bytes).decode("ascii"),
+    }
+
+
 def build_signed_dossier_manifest(
     case_id: str,
     artifacts_dict: Dict[str, str],

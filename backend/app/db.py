@@ -212,6 +212,29 @@ def init_db(db_path: Path) -> None:
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (doc_set_sha256, pipeline_version)
             );
+
+            CREATE TABLE IF NOT EXISTS integration_assessments (
+                assessment_id TEXT PRIMARY KEY,
+                client_id TEXT NOT NULL,
+                reference_id TEXT,
+                purpose TEXT NOT NULL DEFAULT 'all',
+                idempotency_key TEXT,
+                case_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                progress_stage TEXT,
+                error_message TEXT,
+                cache_hit INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_integration_idempotency
+                ON integration_assessments(client_id, idempotency_key)
+                WHERE idempotency_key IS NOT NULL;
+
+            CREATE INDEX IF NOT EXISTS idx_integration_client_created
+                ON integration_assessments(client_id, created_at DESC);
             """
         )
         _ensure_column(conn, "cases", "current_stage", "TEXT NOT NULL DEFAULT 'IDLE'")
@@ -1242,3 +1265,150 @@ def upsert_pipeline_cache(
                 now,
             ),
         )
+
+
+# ---------------------------------------------------------------------------
+# Integration API v1 Assessments CRUD
+# ---------------------------------------------------------------------------
+
+
+def _row_to_integration_dict(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "assessment_id": row["assessment_id"],
+        "client_id": row["client_id"],
+        "reference_id": row["reference_id"],
+        "purpose": row["purpose"],
+        "idempotency_key": row["idempotency_key"],
+        "case_id": row["case_id"],
+        "status": row["status"],
+        "progress_stage": row["progress_stage"],
+        "error_message": row["error_message"],
+        "cache_hit": bool(row["cache_hit"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def create_integration_assessment(
+    db_path: Path,
+    *,
+    assessment_id: str,
+    client_id: str,
+    reference_id: Optional[str],
+    purpose: str,
+    idempotency_key: Optional[str],
+    case_id: str,
+    status: str = "queued",
+    progress_stage: Optional[str] = "Queued",
+) -> Dict[str, Any]:
+    now = utc_now_iso()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO integration_assessments (
+                assessment_id, client_id, reference_id, purpose,
+                idempotency_key, case_id, status, progress_stage,
+                error_message, cache_hit, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+            """,
+            (
+                assessment_id,
+                client_id,
+                reference_id,
+                purpose,
+                idempotency_key,
+                case_id,
+                status,
+                progress_stage,
+                now,
+                now,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM integration_assessments WHERE assessment_id = ?",
+            (assessment_id,),
+        ).fetchone()
+    assert row is not None
+    return _row_to_integration_dict(row)
+
+
+def get_integration_assessment(
+    db_path: Path, assessment_id: str, client_id: str
+) -> Optional[Dict[str, Any]]:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM integration_assessments
+            WHERE assessment_id = ? AND client_id = ?
+            """,
+            (assessment_id, client_id),
+        ).fetchone()
+    return _row_to_integration_dict(row) if row is not None else None
+
+
+def get_integration_assessment_by_idempotency(
+    db_path: Path, client_id: str, idempotency_key: str
+) -> Optional[Dict[str, Any]]:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM integration_assessments
+            WHERE client_id = ? AND idempotency_key = ?
+            """,
+            (client_id, idempotency_key),
+        ).fetchone()
+    return _row_to_integration_dict(row) if row is not None else None
+
+
+def list_integration_assessments(
+    db_path: Path, client_id: str, *, limit: int = 20
+) -> List[Dict[str, Any]]:
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM integration_assessments
+            WHERE client_id = ?
+            ORDER BY created_at DESC, assessment_id DESC
+            LIMIT ?
+            """,
+            (client_id, limit),
+        ).fetchall()
+    return [_row_to_integration_dict(r) for r in rows]
+
+
+def update_integration_assessment_status(
+    db_path: Path,
+    assessment_id: str,
+    *,
+    status: str,
+    progress_stage: Optional[str] = None,
+    error_message: Optional[str] = None,
+    cache_hit: Optional[bool] = None,
+) -> Optional[Dict[str, Any]]:
+    now = utc_now_iso()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE integration_assessments
+            SET status = ?,
+                progress_stage = COALESCE(?, progress_stage),
+                error_message = ?,
+                cache_hit = COALESCE(?, cache_hit),
+                updated_at = ?
+            WHERE assessment_id = ?
+            """,
+            (
+                status,
+                progress_stage,
+                error_message,
+                (1 if cache_hit else 0) if cache_hit is not None else None,
+                now,
+                assessment_id,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM integration_assessments WHERE assessment_id = ?",
+            (assessment_id,),
+        ).fetchone()
+    return _row_to_integration_dict(row) if row is not None else None
