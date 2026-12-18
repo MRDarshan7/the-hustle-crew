@@ -118,6 +118,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "")
     monkeypatch.setenv("NEW_API_KEY", "")
     monkeypatch.setenv("OPENROUTER_ENABLED", "false")
+    monkeypatch.setenv("SEED_CACHE_ON_STARTUP", "false")
     get_settings.cache_clear()
     app = create_app()
     with TestClient(app) as test_client:

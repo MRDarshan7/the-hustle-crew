@@ -91,6 +91,9 @@ class Settings(BaseSettings):
     PQC_MLDSA_SEED_B64: Optional[str] = None
     PQC_MLDSA_PUBKEY_B64: Optional[str] = None
 
+    # Encrypted startup demo cache seed (no extra Render var needed)
+    SEED_CACHE_ON_STARTUP: bool = True
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def _parse_cors_origins(cls, value: Any) -> List[str]:
@@ -147,7 +150,13 @@ class Settings(BaseSettings):
         s = str(value).strip() if value is not None else ""
         return s or DEFAULT_OPENROUTER_MODEL
 
-    @field_validator("OPENROUTER_ENABLED", "ENCRYPTION_ENABLED", "PQC_SIGNING_ENABLED", mode="before")
+    @field_validator(
+        "OPENROUTER_ENABLED",
+        "ENCRYPTION_ENABLED",
+        "PQC_SIGNING_ENABLED",
+        "SEED_CACHE_ON_STARTUP",
+        mode="before",
+    )
     @classmethod
     def _default_openrouter_enabled(cls, value: Any) -> Any:
         if value is None or (isinstance(value, str) and not value.strip()):
